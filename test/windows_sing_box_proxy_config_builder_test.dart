@@ -73,6 +73,29 @@ void main() {
     );
   });
   test(
+    'empty VLESS encryption and irrelevant WS headerType do not block compatible profiles',
+    () {
+      expect(
+        () => builder.build(
+          server: fixture('vless', parameters: {'encryption': ''}),
+          settings: const {'routingMode': 'global'},
+        ),
+        returnsNormally,
+      );
+      expect(
+        () => builder.build(
+          server: fixture(
+            'vless',
+            transport: 'ws',
+            parameters: {'headerType': 'http'},
+          ),
+          settings: const {'routingMode': 'global'},
+        ),
+        returnsNormally,
+      );
+    },
+  );
+  test(
     'WS headers, TLS and credentials survive conversion; proxy has no TUN',
     () {
       final root =

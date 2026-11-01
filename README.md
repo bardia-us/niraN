@@ -1,12 +1,16 @@
+<p align="center"><img src="assets/branding/nirang-mark.svg" width="96" alt="niraN"></p>
+
 # niraN · Windows
 
-A focused Windows proxy client with Xray, optional sing-box, and a Clear Lens
-interface. Part of the **nira** family, alongside [niraNG for Android](https://github.com/bardia-us/niraNG).
+A Windows VPN service app with managed servers, Xray, sing-box, Aether/Psiphon,
+and a Clear Lens interface. Part of the **nira** family, alongside [niraNG for Android](https://github.com/bardia-us/niraNG).
 
 [Download latest release](https://github.com/bardia-us/niraN/releases/latest) ·
 [Report an issue](https://github.com/bardia-us/niraN/issues)
 
 ## فارسی
+
+**نیرا یک سرویس VPN با سرورهای آماده و اشتراک مدیریت‌شده است؛ کلاینت عمومی برای واردکردن کانفیگ یا ساب شخصی نیست.** پس از تأیید دسترسی، سرورهای سرویس در برنامه دریافت می‌شوند. بخش Aether امکان ساخت اتصال شخصیِ جداگانه را هم دارد.
 
 نیرا ویندوز؛ مدیریت کانفیگ و ساب، اتصال با Xray و رابط شیشه‌ای با تم روشن و تاریک.
 
@@ -20,6 +24,9 @@ interface. Part of the **nira** family, alongside [niraNG for Android](https://g
 
 ### امکانات
 
+- **جدید در ۰.۴.۱:** JSON کامل Xray و sing-box با حفظ DNS و مسیریابی، اتر شخصی با پنج حالت، سایفون، اسکن IP و مدیریت کلید؛ تنظیمات ساده و پیشرفته در بخش جداگانهٔ سرورها.
+- ثبت مصرف ورودی JSON کامل Xray بدون دوباره‌شماری خروجی‌های زنجیره‌ای؛ مصرف نامعلوم به‌صورت ساختگی صفر نمی‌شود.
+
 - مدیریت ساب و کانفیگ، پینگ واقعی، مرتب‌سازی، لاگ قابل کپی و رابط فارسی/انگلیسی.
 - هستهٔ Xray و انتخاب sing-box برای پروتکل‌ها و تنظیمات سازگار؛ SOCKS و HTTP محلی مستقل از System Proxy.
 - تنظیمات DNS و Routing، بای‌پس ایران و انتخاب مسیر شبکهٔ محلی.
@@ -30,6 +37,8 @@ interface. Part of the **nira** family, alongside [niraNG for Android](https://g
 - آپدیت داخل برنامه با بررسی اندازه و SHA-256؛ حفاظت DPAPI برای اطلاعات دسترسی و کش ساب.
 
 ## English
+
+**nira is a VPN service app with ready-to-use servers and a managed subscription, rather than a general-purpose client for importing your own configurations or subscriptions.** Service servers are delivered after access approval. Aether separately supports personal connection profiles.
 
 ### Get started
 
@@ -64,3 +73,12 @@ See [SECURITY.md](SECURITY.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.
 Bundled components retain their respective licenses. The local Clear Lens
 implementation builds on `liquid_glass_widgets`; optical reference work also
 credits `Liquid-Glass-Android` in the shipped notices.
+
+
+## 0.4.1 multicore profiles
+Full Xray/sing-box subscription JSON retains its own DNS/routing. Aether supports MASQUE, WireGuard/WARP, WARP-in-WARP, MASQUE-in-MASQUE and WireGuard-over-MASQUE, with optional Psiphon and per-hop endpoint/key controls. Raw profile APIs, external files and ambiguous ingress graphs are explicitly rejected instead of exposing unsafe listeners. Subscriptions and personal Aether profiles remain separate; profile exports contain settings, never private identity files.
+
+The bundled Xray 26.7.28 and sing-box 1.14.0 are retained. Aether 2.4.0 is rebuilt with HTTPS peer/hostname validation and Windows system roots. Psiphon carries TCP and its core's DNS adaptation; general UDP forwarding through Psiphon is not promised. A local live test confirmed HTTPS through WireGuard-over-MASQUE with and without Psiphon; plain WireGuard passed internal handshake/data validation but HTTP transfer timed out, with cause unresolved. Availability depends on the selected path.
+
+New Windows mixed-profile negotiation requires the minimal API capability update described in [API compatibility](docs/release/0.4.1-api-capability.md). Existing Windows clients without the capability header retain ordinary-link output. No hosting change is made by installing the app.
+

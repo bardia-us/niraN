@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
+
 const nirangRepositoryUrl = 'https://github.com/bardia-us/niraN';
 const nirangLatestReleaseApi =
     'https://api.github.com/repos/bardia-us/niraN/releases/latest';
@@ -130,6 +132,11 @@ class GitHubUpdateChecker {
 
   Future<BilingualReleaseNotes> releaseNotes(String version) async {
     final releaseVersion = SemanticVersion.parse(version).releaseVersion;
+    if (const {'0.4.0', '0.4.1'}.contains(releaseVersion)) {
+      return parseBilingualReleaseNotes(
+        await rootBundle.loadString('assets/release_notes/$releaseVersion.md'),
+      );
+    }
     final tag = 'v$releaseVersion';
     final payload = await _fetch(
       Uri.parse('$nirangReleaseByTagApi${Uri.encodeComponent(tag)}'),

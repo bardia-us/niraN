@@ -14,10 +14,18 @@ class ServerInfo {
     required this.port,
     required this.selected,
     required this.status,
+    this.profileKind = 'uri',
+    this.origin = 'subscription',
+    this.infoAllowed = true,
+    this.canEditTls = true,
+    this.psiphon = false,
+    this.psiphonRegion = 'auto',
+    this.aetherProtocol = '',
     this.sni = '',
     this.fingerprint = '',
     this.alpn = '',
     this.echConfigList = '',
+    this.echOutbound = '',
     this.cipherSuites = '',
     this.finalMask = '',
     this.allowInsecure = false,
@@ -29,6 +37,20 @@ class ServerInfo {
   });
 
   factory ServerInfo.fromMap(Map<dynamic, dynamic> map) => ServerInfo(
+    profileKind:
+        '${map['profileKind'] ?? (map['customKind'] == 'aether'
+                ? 'aether'
+                : map['isCustom'] == true
+                ? map['engine']
+                : 'uri')}',
+    origin: '${map['origin'] ?? 'subscription'}',
+    infoAllowed: map['infoAllowed'] != false && map['isCustom'] != true,
+    canEditTls: map['canEditTls'] != false && map['isCustom'] != true,
+    psiphon:
+        map['psiphon'] == true ||
+        (map['psiphon'] is String && map['psiphon'] != 'off'),
+    psiphonRegion: '${map['psiphonRegion'] ?? 'auto'}',
+    aetherProtocol: '${map['aetherProtocol'] ?? ''}',
     id: '${map['id'] ?? ''}',
     name: '${map['name'] ?? 'Server'}',
     country: '${map['country'] ?? ''}',
@@ -40,6 +62,7 @@ class ServerInfo {
     fingerprint: '${map['fingerprint'] ?? ''}',
     alpn: '${map['alpn'] ?? ''}',
     echConfigList: '${map['echConfigList'] ?? ''}',
+    echOutbound: '${map['echOutbound'] ?? ''}',
     cipherSuites: '${map['cipherSuites'] ?? ''}',
     finalMask: '${map['finalMask'] ?? ''}',
     allowInsecure: map['allowInsecure'] == true,
@@ -52,6 +75,15 @@ class ServerInfo {
     status: '${map['status'] ?? 'idle'}',
   );
 
+  final String profileKind;
+  final String origin;
+  final bool infoAllowed;
+  final bool canEditTls;
+  final bool psiphon;
+  final String psiphonRegion;
+  final String aetherProtocol;
+  bool get isAether => profileKind == 'aether';
+  bool get isCustom => profileKind != 'uri';
   final String id;
   final String name;
   final String country;
@@ -63,6 +95,7 @@ class ServerInfo {
   final String fingerprint;
   final String alpn;
   final String echConfigList;
+  final String echOutbound;
   final String cipherSuites;
   final String finalMask;
   final bool allowInsecure;
@@ -74,12 +107,47 @@ class ServerInfo {
   final bool selected;
   final String status;
 
+  String get aetherDescription {
+    final label = switch (aetherProtocol) {
+      'wg' => 'WireGuard / WARP',
+      'masque' => 'MASQUE',
+      'gool' => 'WARP-in-WARP',
+      'mim' => 'MASQUE-in-MASQUE',
+      'wg-over-masque' => 'WireGuard over MASQUE',
+      'psiphon' => 'Psiphon',
+      _ => 'Aether',
+    };
+    return psiphon && aetherProtocol != 'psiphon' ? '$label · Psiphon' : label;
+  }
+
+  String displayCountry([ConnectionInfo? connection]) {
+    if (!isAether || !psiphon) return country;
+    bool valid(String value) => RegExp(r'^[A-Z]{2}$').hasMatch(value);
+    final configured = psiphonRegion.trim().toUpperCase();
+    if (valid(configured)) return configured;
+    final observed = connection?.publicCountry?.trim().toUpperCase() ?? '';
+    return connection?.isConnected == true &&
+            connection?.serverId == id &&
+            connection?.publicIpChecked == true &&
+            (connection?.publicIp?.trim().isNotEmpty ?? false) &&
+            valid(observed)
+        ? observed
+        : '';
+  }
+
   ServerInfo copyWith({
     int? ping,
     bool? selected,
     String? status,
     bool clearPing = false,
   }) => ServerInfo(
+    profileKind: profileKind,
+    origin: origin,
+    infoAllowed: infoAllowed,
+    canEditTls: canEditTls,
+    psiphon: psiphon,
+    psiphonRegion: psiphonRegion,
+    aetherProtocol: aetherProtocol,
     id: id,
     name: name,
     country: country,
@@ -91,6 +159,7 @@ class ServerInfo {
     fingerprint: fingerprint,
     alpn: alpn,
     echConfigList: echConfigList,
+    echOutbound: echOutbound,
     cipherSuites: cipherSuites,
     finalMask: finalMask,
     allowInsecure: allowInsecure,

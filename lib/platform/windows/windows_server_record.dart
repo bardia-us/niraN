@@ -1,3 +1,5 @@
+import 'windows_custom_profile.dart';
+
 final class WindowsServerRecord {
   WindowsServerRecord({
     required this.id,
@@ -11,6 +13,7 @@ final class WindowsServerRecord {
     required this.security,
     required this.parameters,
     this.queryEntries = const [],
+    this.customProfile,
     this.pingMs,
     this.pingStatus = 'idle',
   });
@@ -43,9 +46,31 @@ final class WindowsServerRecord {
                 .where((entry) => entry.key.isNotEmpty)
                 .toList(growable: false) ??
             const [],
+        customProfile: json['customProfile'] == null
+            ? null
+            : const WindowsCustomProfileCodec().fromPrivateJson(
+                Map<String, dynamic>.from(json['customProfile'] as Map),
+              ),
         pingMs: (json['pingMs'] as num?)?.toInt(),
         pingStatus: '${json['pingStatus'] ?? 'idle'}',
       );
+
+  factory WindowsServerRecord.fromCustom(
+    WindowsCustomProfile profile, {
+    String country = '',
+  }) => WindowsServerRecord(
+    id: 'custom_${profile.id}',
+    name: profile.name,
+    country: country,
+    protocol: 'custom',
+    address: '',
+    port: 0,
+    credential: '',
+    transport: 'json',
+    security: 'custom',
+    parameters: const {},
+    customProfile: profile,
+  );
 
   final String id;
   final String name;
@@ -58,10 +83,13 @@ final class WindowsServerRecord {
   final String security;
   final Map<String, String> parameters;
   final List<WindowsQueryParameter> queryEntries;
+  final WindowsCustomProfile? customProfile;
+  bool get isCustom => customProfile != null;
   int? pingMs;
   String pingStatus;
 
   String? get rejectionReason {
+    if (isCustom) return null;
     final normalizedName = name.toLowerCase();
     const noticeMarkers = [
       'هر دفعه آپدیت',
@@ -102,69 +130,92 @@ final class WindowsServerRecord {
     'transport': transport,
     'security': security,
     'parameters': parameters,
+    if (customProfile != null) 'customProfile': customProfile!.toPrivateJson(),
     'queryEntries': [for (final entry in queryEntries) entry.toJson()],
     'pingMs': pingMs,
     'pingStatus': pingStatus,
   };
 
-  Map<String, Object?> safeMetadata(String? selectedId) => {
-    'id': id,
-    'name': name,
-    'country': country,
-    'protocol': protocol.toUpperCase(),
-    'transport': switch (transport.toLowerCase()) {
-      'ws' => 'WebSocket',
-      'grpc' => 'gRPC',
-      'xhttp' || 'splithttp' => 'XHTTP',
-      _ => transport.toUpperCase(),
-    },
-    'security': switch (security.toLowerCase()) {
-      'reality' => 'Reality',
-      'tls' => 'TLS',
-      'none' || '' => 'None',
-      _ => security.toUpperCase(),
-    },
-    'port': port,
-    'sni': parameters['sni'] ?? '',
-    'fingerprint': parameters['fp'] ?? '',
-    'alpn': parameters['alpn'] ?? '',
-    'echConfigList': (parameters['echConfigList'] ?? '').trim().isNotEmpty
-        ? parameters['echConfigList']
-        : parameters['ech'] ?? '',
-    'cipherSuites': parameters['cs'] ?? '',
-    'finalMask': parameters['fm'] ?? '',
-    'allowInsecure':
-        _queryBool(parameters['allowInsecure']) ||
-        _queryBool(parameters['insecure']) ||
-        _queryBool(parameters['allow_insecure']),
-    'credentialLabel':
-        const {
-          'trojan',
-          'shadowsocks',
-          'hysteria2',
-        }.contains(protocol.toLowerCase())
-        ? 'Password'
-        : const {'socks', 'http'}.contains(protocol.toLowerCase())
-        ? 'Credentials'
-        : 'UUID',
-    'credentialMasked':
-        const {
-          'trojan',
-          'shadowsocks',
-          'hysteria2',
-          'socks',
-          'http',
-        }.contains(protocol.toLowerCase())
-        ? '••••••••••••'
-        : '********-****-****-****-************',
-    'realityPublicKeyMasked': (parameters['pbk'] ?? '').isEmpty
-        ? ''
-        : '••••••••••••••••',
-    'shortIdMasked': (parameters['sid'] ?? '').isEmpty ? '' : '••••••',
-    'ping': pingMs,
-    'selected': id == selectedId,
-    'status': pingStatus,
-  };
+  Map<String, Object?> safeMetadata(String? selectedId) => isCustom
+      ? {
+          'id': id,
+          'name': name,
+          'country': country,
+          'protocol': customProfile!.engine.toUpperCase(),
+          'transport': customProfile!.kind == 'aether' ? 'Aether' : 'JSON',
+          'security': 'Custom',
+          'isCustom': true,
+          'customKind': customProfile!.kind,
+          'profileKind': customProfile!.kind,
+          'engine': customProfile!.engine,
+          'canEditTls': false,
+          'ping': pingMs,
+          'selected': id == selectedId,
+          'status': pingStatus,
+        }
+      : {
+          'isCustom': false, 'customKind': null, 'profileKind': 'uri',
+          'engine': protocol == 'hysteria2' ? 'sing-box' : 'xray',
+          'canEditTls': true,
+          'id': id,
+          'name': name,
+          'country': country,
+          'protocol': protocol.toUpperCase(),
+          'transport': switch (transport.toLowerCase()) {
+            'ws' => 'WebSocket',
+            'grpc' => 'gRPC',
+            'xhttp' || 'splithttp' => 'XHTTP',
+            _ => transport.toUpperCase(),
+          },
+          'security': switch (security.toLowerCase()) {
+            'reality' => 'Reality',
+            'tls' => 'TLS',
+            'none' || '' => 'None',
+            _ => security.toUpperCase(),
+          },
+          'port': port,
+          'sni': parameters['sni'] ?? '',
+          'fingerprint': parameters['fp'] ?? '',
+          'alpn': parameters['alpn'] ?? '',
+          'echConfigList': (parameters['echConfigList'] ?? '').trim().isNotEmpty
+              ? parameters['echConfigList']
+              : parameters['ech'] ?? '',
+          // Internal profile editor data only; this can contain helper credentials.
+          'echOutbound': parameters['echOutbound'] ?? '',
+          'cipherSuites': parameters['cs'] ?? '',
+          'finalMask': parameters['fm'] ?? '',
+          'allowInsecure':
+              _queryBool(parameters['allowInsecure']) ||
+              _queryBool(parameters['insecure']) ||
+              _queryBool(parameters['allow_insecure']),
+          'credentialLabel':
+              const {
+                'trojan',
+                'shadowsocks',
+                'hysteria2',
+              }.contains(protocol.toLowerCase())
+              ? 'Password'
+              : const {'socks', 'http'}.contains(protocol.toLowerCase())
+              ? 'Credentials'
+              : 'UUID',
+          'credentialMasked':
+              const {
+                'trojan',
+                'shadowsocks',
+                'hysteria2',
+                'socks',
+                'http',
+              }.contains(protocol.toLowerCase())
+              ? '••••••••••••'
+              : '********-****-****-****-************',
+          'realityPublicKeyMasked': (parameters['pbk'] ?? '').isEmpty
+              ? ''
+              : '••••••••••••••••',
+          'shortIdMasked': (parameters['sid'] ?? '').isEmpty ? '' : '••••••',
+          'ping': pingMs,
+          'selected': id == selectedId,
+          'status': pingStatus,
+        };
 
   WindowsServerRecord copyWithParameters(Map<String, String> updated) =>
       WindowsServerRecord(
@@ -179,6 +230,7 @@ final class WindowsServerRecord {
         security: updated['security'] ?? security,
         parameters: Map.unmodifiable(updated),
         queryEntries: queryEntries,
+        customProfile: customProfile,
         pingMs: pingMs,
         pingStatus: pingStatus,
       );

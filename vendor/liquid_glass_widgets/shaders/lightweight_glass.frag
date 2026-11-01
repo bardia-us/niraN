@@ -56,7 +56,7 @@ uniform sampler2D uBackground; // The captured background texture
 // Modifications will affect the entire visual appearance.
 
 // Shape & Structure
-const float kBorderThickness      = 0.5;   // Rim width in logical pixels (iOS 26 hairline)
+const float kBorderThickness      = 0.85;  // Structural bevel in logical pixels; no opaque outline
 const float kNormalThreshold      = 0.01;  // Minimum gradient for surface normal calculation
 
 // Dual-Highlight Specular Model (simulates glass depth)
@@ -200,7 +200,8 @@ void main() {
   vec2 maxQ = max(q, 0.0);
   float maxQLen = length(maxQ);
   float dist = maxQLen + min(max(q.x, q.y), 0.0) - r;
-  float smoothing = 1.0 / uScale.x;
+  // Cover the compressed axis too; X-only AA breaks under directional strain.
+  float smoothing = 1.0 / max(0.01, min(abs(uScale.x), abs(uScale.y)));
   float mask = 1.0 - smoothstep(-smoothing, smoothing, dist);
 
   if (mask <= 0.0) {
@@ -348,9 +349,9 @@ void main() {
   //
   // smoothstep(0.3, 0.5, luma) creates a sharp binary-like transition:
   //   dark  (luma=0.15) → smoothstep=0.0 → rimFade=1.0  (FULL rim, untouched)
-  //   light (luma=0.85) → smoothstep=1.0 → rimFade=0.08 (near-invisible rim)
+  //   light (luma=0.85) → smoothstep=1.0 → rimFade=0.20 (subtle structural edge survives bright backdrops)
   // Dark mode is completely unaffected.
-  float rimFade = 1.0 - smoothstep(0.3, 0.5, uBackdropLuma) * 0.92;
+  float rimFade = 1.0 - smoothstep(0.3, 0.5, uBackdropLuma) * 0.80;
   float rimAlphaBase = kRimAlphaBase * rimFade + 0.15 * directionalInfluence * uLightIntensity;
   rimAlphaBase *= uRefractiveIndex;
   rimAlphaBase += totalSpecular * kRimAlphaSpecular * rimFade;
@@ -539,4 +540,6 @@ void main() {
     fragColor = vec4(min(clamp(pmRgb, 0.0, 1.0), vec3(pmA)) * mask, pmA * mask);
   }
 }
+
+
 

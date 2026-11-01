@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
-/// Resolution-independent rendering of our existing nirang-mark.svg paths.
+/// Canonical README mark; keep colours and geometry in sync with branding/README.md.
+/// Synchronous vector painting keeps startup independent of asset image decoding.
 class BrandMark extends StatelessWidget {
   const BrandMark({this.size = 30, super.key});
   final double size;

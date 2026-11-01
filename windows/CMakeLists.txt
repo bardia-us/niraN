@@ -194,3 +194,15 @@ install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
+
+# Aether and its helpers must come from the locally verified secure runtime.
+set(NIRAN_AETHER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/aether/bin")
+if(NOT EXISTS "${NIRAN_AETHER_DIR}/aether.exe" OR NOT EXISTS "${NIRAN_AETHER_DIR}/runtime-manifest.json")
+  message(FATAL_ERROR "Verified secure Aether runtime missing; run tool/build_aether_windows.ps1 -Stage first.")
+endif()
+install(DIRECTORY "${NIRAN_AETHER_DIR}/" DESTINATION "${CMAKE_INSTALL_PREFIX}/aether" COMPONENT Runtime)
+
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../tool/aether-windows-https-peer.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../tool/build_aether_windows.ps1"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../tool/download_aether.ps1"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}/aether/source-patches" COMPONENT Runtime)

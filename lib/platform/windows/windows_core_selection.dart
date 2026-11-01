@@ -94,6 +94,7 @@ abstract final class WindowsCoreSelection {
       'plugin',
       'ech',
       'echConfigList',
+      'echOutbound',
     ]) {
       if ((p[key] ?? '').trim().isNotEmpty) return key;
     }
@@ -102,7 +103,8 @@ abstract final class WindowsCoreSelection {
         const ['vless', 'vmess'].contains(server.protocol)) {
       return 'Xray Mux/XUDP';
     }
-    if ((p['headerType'] ?? 'none') != 'none' &&
+    if (transport == 'tcp' &&
+        (p['headerType'] ?? 'none') != 'none' &&
         (p['headerType'] ?? '').isNotEmpty) {
       return 'TCP header';
     }
@@ -112,7 +114,8 @@ abstract final class WindowsCoreSelection {
     if (!const ['', 'xtls-rprx-vision'].contains(p['flow'] ?? '')) {
       return 'flow';
     }
-    if ((p['encryption'] ?? 'none') != 'none' && server.protocol == 'vless') {
+    if (!const ['', 'none'].contains(p['encryption'] ?? '') &&
+        protocol == 'vless') {
       return 'VLESS encryption';
     }
     final fingerprint = p['fp']?.isNotEmpty == true

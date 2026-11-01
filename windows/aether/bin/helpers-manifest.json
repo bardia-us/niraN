@@ -1,0 +1,8 @@
+{
+  "archiveSha256": "84abf564b5549d4fec2e6b8ecde17a8309ffd4a829b3f96a412322cfb0e5e3be",
+  "signedPackageSha256": "a806792f312e6e83b80bf1ddee4f1c23fcb107eb2fa4ff641c5b8fc987eeebf7",
+  "serverEntriesSha256": "7a33b4b814df670bec3765989010230a90fd0a37a1672f4138f26166f8420f1c",
+  "serverEntriesCount": 429,
+  "version": "2.4.0",
+  "psiphonSha256": "a6fc6094e169b61eed5fb51f7267a8ee2c648765c3e1c9a6cd88affe63ab4f29"
+}

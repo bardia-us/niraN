@@ -96,6 +96,8 @@ class ServerInformationScreen extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         if (controller != null &&
+            server.canEditTls &&
+            !server.isCustom &&
             const {
               'tls',
               'reality',

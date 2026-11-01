@@ -37,6 +37,7 @@ class _ServerProfileSettingsScreenState
   late final TextEditingController _finalMask;
   late final TextEditingController _sni;
   late final TextEditingController _ech;
+  late final TextEditingController _echOutbound;
   String _alpn = '';
   static const fingerprints = [
     '',
@@ -55,6 +56,7 @@ class _ServerProfileSettingsScreenState
   bool _saving = false;
   String? _finalMaskError;
   String? _fingerprintError;
+  String? _echOutboundError;
 
   bool get _isReality => widget.server.security.toLowerCase() == 'reality';
 
@@ -66,6 +68,7 @@ class _ServerProfileSettingsScreenState
     _finalMask = TextEditingController(text: widget.server.finalMask);
     _sni = TextEditingController(text: widget.server.sni);
     _ech = TextEditingController(text: widget.server.echConfigList);
+    _echOutbound = TextEditingController(text: widget.server.echOutbound);
     _alpn = widget.server.alpn;
   }
 
@@ -76,6 +79,7 @@ class _ServerProfileSettingsScreenState
     _finalMask.dispose();
     _sni.dispose();
     _ech.dispose();
+    _echOutbound.dispose();
     super.dispose();
   }
 
@@ -93,6 +97,7 @@ class _ServerProfileSettingsScreenState
 
   Future<void> _save() async {
     final error = _validateFinalMask();
+    final echOutboundError = _validateEchOutbound();
     final fingerprintError =
         _isReality && _fingerprint.text.trim().toLowerCase() == 'unsafe'
         ? context.s('realityFingerprintUnsupported')
@@ -100,8 +105,11 @@ class _ServerProfileSettingsScreenState
     setState(() {
       _finalMaskError = error;
       _fingerprintError = fingerprintError;
+      _echOutboundError = echOutboundError;
     });
-    if (error != null || fingerprintError != null) return;
+    if (error != null || fingerprintError != null || echOutboundError != null) {
+      return;
+    }
     setState(() => _saving = true);
     try {
       await widget.controller.updateServerProfile(widget.server.id, {
@@ -113,6 +121,7 @@ class _ServerProfileSettingsScreenState
         'sni': _sni.text,
         if (!_isReality) 'alpn': _alpn,
         if (!_isReality) 'echConfigList': _ech.text,
+        if (!_isReality) 'echOutbound': _echOutbound.text,
       });
       if (mounted) {
         if (widget.embedded) {
@@ -126,6 +135,31 @@ class _ServerProfileSettingsScreenState
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+  }
+
+  String? _validateEchOutbound() {
+    if (_isReality) return null;
+    final raw = _echOutbound.text;
+    if (raw.trim().isEmpty) {
+      return _ech.text.toLowerCase().contains('h2c://')
+          ? context.s('echOutboundRequired')
+          : null;
+    }
+    if (_ech.text.trim().isEmpty) return context.s('echConfigRequired');
+    try {
+      final value = jsonDecode(raw);
+      if (raw.length <= 32768 &&
+          value is Map<String, dynamic> &&
+          value['tag'] is String &&
+          (value['tag'] as String).trim().isNotEmpty &&
+          value['protocol'] is String &&
+          (value['protocol'] as String).trim().isNotEmpty) {
+        return null;
+      }
+    } on FormatException {
+      // Native validation also checks references and the helper's full policy.
+    }
+    return context.s('echOutboundInvalid');
   }
 
   Future<void> _copyShareLink() async {
@@ -195,7 +229,28 @@ class _ServerProfileSettingsScreenState
           textDirection: TextDirection.ltr,
           decoration: const InputDecoration(
             labelText: 'ECH Config List',
-            helperText: 'Base64 / udp://resolver / domain+udp://resolver',
+            helperText:
+                'Base64 / udp://resolver / h2c://resolver / domain+resolver',
+          ),
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          controller: _echOutbound,
+          key: const Key('profile-ech-outbound'),
+          minLines: 5,
+          maxLines: 14,
+          textDirection: TextDirection.ltr,
+          style: const TextStyle(fontFamily: 'Consolas'),
+          onChanged: (_) {
+            if (_echOutboundError != null) {
+              setState(() => _echOutboundError = _validateEchOutbound());
+            }
+          },
+          decoration: InputDecoration(
+            labelText: 'ECH outbound (JSON)',
+            alignLabelWithHint: true,
+            helperText: context.s('echOutboundHint'),
+            errorText: _echOutboundError,
           ),
         ),
         const SizedBox(height: 14),

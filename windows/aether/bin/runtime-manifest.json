@@ -1,0 +1,19 @@
+{
+  "source": "https://github.com/patterniha/Aether",
+  "sourceTag": "v2.4.0",
+  "sourceCommit": "d58f9d568083129ce2c767c85054021eb3ee6a38",
+  "rust": "1.99.1",
+  "tlsVerified": true,
+  "securityPatch": "nira-windows-https-peer-v1",
+  "securityPatchSha256": "fbdd680f90154a66d54d3ac6140467f19f3cb36816bb286be16698d6d0a49a99",
+  "aetherSha256": "b350493848f82bc2f96746bab65599b3889c6707d4891897e2f4dde875ea7b6b",
+  "nativeTlsTests": "nira_https (peer rejection, untrusted API, wrong hostname)",
+  "runtimeFiles": {
+    "aether.exe": "b350493848f82bc2f96746bab65599b3889c6707d4891897e2f4dde875ea7b6b",
+    "psiphon-tunnel-core.exe": "a6fc6094e169b61eed5fb51f7267a8ee2c648765c3e1c9a6cd88affe63ab4f29",
+    "psiphon_servers.dat": "7a33b4b814df670bec3765989010230a90fd0a37a1672f4138f26166f8420f1c",
+    "msvcp140.dll": "0f885b509a685d2bbfa652fed26b5fb31d88fbdab0a978c641d1c7b8aa460aa9",
+    "vcruntime140.dll": "d5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066",
+    "vcruntime140_1.dll": "1f2d41c4aa5db0bc33ebf7b66d72943a817d7ce6cbe880502a9403823633093f"
+  }
+}

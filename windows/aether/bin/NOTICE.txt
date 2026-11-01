@@ -1,0 +1,14 @@
+niraN Aether runtime
+===================
+Aether 2.4.0 (AGPL-3.0-only), compiled from:
+https://github.com/patterniha/Aether/tree/d58f9d568083129ce2c767c85054021eb3ee6a38
+Local HTTPS authentication patch: LICENSES/nira-windows-https-peer.patch
+Reproducible build: tool/build_aether_windows.ps1 in niraN source.
+Aether license: LICENSES/aether-LICENSE.txt
+Psiphon helper source: https://github.com/Psiphon-Labs/psiphon-tunnel-core
+Pinned release build recipe: https://github.com/patterniha/Aether/blob/v2.4.0/psiphon-build.sh
+Psiphon license and third-party notices are in LICENSES/.
+Helper archive: patterniha/Aether v2.4.0 aether-windows-x86_64.zip
+SHA256: 84abf564b5549d4fec2e6b8ecde17a8309ffd4a829b3f96a412322cfb0e5e3be
+The stock Aether executable is intentionally not installed: API TLS peer and
+hostname verification must be present in the separately built patched binary.

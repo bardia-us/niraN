@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import 'windows_server_record.dart';
+import 'windows_custom_profile.dart';
+import 'windows_custom_profile_json.dart';
 import 'windows_tls_certificate_policy.dart';
 
 final class WindowsSubscriptionParseResult {
@@ -11,11 +13,20 @@ final class WindowsSubscriptionParseResult {
     required this.totalEntries,
     required this.failedEntries,
     required this.unsupportedEntries,
+    this.customFailures = 0,
   });
   final List<WindowsServerRecord> records;
   final int totalEntries;
   final int failedEntries;
   final int unsupportedEntries;
+  final int customFailures;
+  void requireCompleteCustomProfiles() {
+    if (customFailures != 0) {
+      throw const FormatException(
+        'Custom subscription profiles are invalid; existing servers were preserved',
+      );
+    }
+  }
 }
 
 final class WindowsSubscriptionParser {
@@ -25,18 +36,31 @@ final class WindowsSubscriptionParser {
 
   WindowsSubscriptionParseResult parseDetailed(String body) {
     final normalized = body.trim().replaceFirst('\uFEFF', '');
-    final content = normalized.contains('://')
+    final content =
+        normalized.contains('://') ||
+            normalized.startsWith('{') ||
+            normalized.startsWith('[')
         ? normalized
         : _decodeBase64(normalized) ?? normalized;
     final records = <String, WindowsServerRecord>{};
-    var total = 0, failed = 0, unsupported = 0;
-    for (final rawLine in const LineSplitter().convert(content)) {
+    var total = 0, failed = 0, unsupported = 0, customFailures = 0;
+    final entries = content.startsWith('{') || content.startsWith('[')
+        ? [content]
+        : const LineSplitter().convert(content);
+    for (final rawLine in entries) {
       final line = rawLine.trim();
       if (line.isEmpty || line.startsWith('#')) continue;
       total++;
       try {
         final lower = line.toLowerCase();
         final record = switch (lower) {
+          final v when v.startsWith('nira-profile://') => _customRecord(
+            const WindowsCustomProfileCodec().decode(line),
+          ),
+          final v when v.startsWith('aether://') => _customRecord(
+            const WindowsCustomProfileCodec().fromAetherUri(line),
+          ),
+          final v when v.startsWith('{') => _customJsonRecord(line),
           final v when v.startsWith('vless://') => _parseStandardUri(
             line,
             'vless',
@@ -70,9 +94,23 @@ final class WindowsSubscriptionParser {
         if (record == null) {
           unsupported++;
         } else {
-          records.putIfAbsent(record.id, () => record);
+          final previous = records[record.id];
+          if (previous?.customProfile != null &&
+              record.customProfile != null &&
+              !previous!.customProfile!.sameContent(record.customProfile!)) {
+            failed++;
+            customFailures++;
+          } else {
+            records.putIfAbsent(record.id, () => record);
+          }
         }
       } on Object {
+        if (line.toLowerCase().startsWith('nira-profile://') ||
+            line.toLowerCase().startsWith('aether://') ||
+            line.startsWith('{') ||
+            line.startsWith('[')) {
+          customFailures++;
+        }
         failed++;
       }
     }
@@ -81,10 +119,43 @@ final class WindowsSubscriptionParser {
       totalEntries: total,
       failedEntries: failed,
       unsupportedEntries: unsupported,
+      customFailures: customFailures,
     );
   }
 
+  WindowsServerRecord _customJsonRecord(String raw) {
+    final value = WindowsProfileJson.object(
+      raw,
+      maxBytes: WindowsCustomProfileCodec.maxEnvelopeBytes,
+    );
+    final profile = value.containsKey('version') || value.containsKey('payload')
+        ? const WindowsCustomProfileCodec().fromPrivateJson(value)
+        : const WindowsCustomProfileCodec().fromJsonPayload(
+            raw,
+            name: 'Custom JSON',
+          );
+    return _customRecord(profile);
+  }
+
+  WindowsServerRecord _customRecord(WindowsCustomProfile profile) =>
+      WindowsServerRecord(
+        id: 'custom_${profile.id}',
+        name: profile.name,
+        country: _inferCountry(profile.name),
+        protocol: 'custom',
+        address: '',
+        port: 0,
+        credential: '',
+        transport: 'json',
+        security: 'custom',
+        parameters: const {},
+        customProfile: profile,
+      );
+
   String exportShareLink(WindowsServerRecord record) {
+    if (record.customProfile != null) {
+      return const WindowsCustomProfileCodec().encode(record.customProfile!);
+    }
     if (!const {'vless', 'trojan'}.contains(record.protocol.toLowerCase())) {
       throw const FormatException('Share export is supported for VLESS/Trojan');
     }
@@ -116,6 +187,7 @@ final class WindowsSubscriptionParser {
       'pqv',
       'ech',
       'echConfigList',
+      'echOutbound',
       'vcn',
       'pcs',
       'pinSHA256',
@@ -141,7 +213,7 @@ final class WindowsSubscriptionParser {
     final pairs = entries
         .map(
           (entry) =>
-              '${Uri.encodeQueryComponent(entry.key)}=${Uri.encodeQueryComponent(entry.value)}',
+              '${Uri.encodeQueryComponent(entry.key)}=${entry.key == 'echOutbound' ? Uri.encodeComponent(entry.value) : Uri.encodeQueryComponent(entry.value)}',
         )
         .join('&');
     final host = record.address.contains(':')
@@ -317,6 +389,10 @@ final class WindowsSubscriptionParser {
       final v = '${json[e.value] ?? ''}'.trim();
       if (v.isNotEmpty) params[e.key] = v;
     }
+    final echOutbound = json['echOutbound'];
+    if (echOutbound is String && echOutbound.trim().isNotEmpty) {
+      params['echOutbound'] = echOutbound;
+    }
     return _record(
       name: name,
       protocol: 'vmess',
@@ -420,7 +496,7 @@ final class WindowsSubscriptionParser {
               final value = i < 0 ? '' : p.substring(i + 1);
               return WindowsQueryParameter(
                 key,
-                const {'ech', 'echConfigList'}.contains(key)
+                const {'ech', 'echConfigList', 'echOutbound'}.contains(key)
                     ? _decodeComponent(value)
                     : _decodeQuery(value),
               );

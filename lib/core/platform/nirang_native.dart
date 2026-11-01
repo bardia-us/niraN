@@ -19,6 +19,42 @@ class NirangNative {
 
   static Stream<Map<dynamic, dynamic>> get events => _backend.events;
 
+  static NiranAetherBackend get _aether {
+    final backend = _backend;
+    if (backend is NiranAetherBackend) return backend as NiranAetherBackend;
+    throw UnsupportedError('Aether is not supported on this platform');
+  }
+
+  static Future<Map<dynamic, dynamic>> scanAetherDraft({
+    required String previewId,
+    required Map<String, Object?> values,
+  }) {
+    final backend = _backend;
+    if (backend is NiranAetherDraftBackend) {
+      return (backend as NiranAetherDraftBackend).scanAetherDraft(
+        previewId: previewId,
+        values: values,
+      );
+    }
+    throw UnsupportedError('Independent Aether scanning is unavailable');
+  }
+
+  static Future<Map<dynamic, dynamic>> getAetherProfile(String id) =>
+      _aether.getAetherProfile(id);
+  static Future<Map<dynamic, dynamic>> saveAetherProfile({
+    String? id,
+    required String name,
+    required Map<String, Object?> values,
+  }) => _aether.saveAetherProfile(id: id, name: name, values: values);
+  static Future<Map<dynamic, dynamic>> prepareAetherProfile(
+    String id, {
+    bool rescan = false,
+  }) => _aether.prepareAetherProfile(id, rescan: rescan);
+  static Future<Map<dynamic, dynamic>> renewAetherIdentity(String id) =>
+      _aether.renewAetherIdentity(id);
+  static Future<bool> cancelAetherPreparation() =>
+      _aether.cancelAetherPreparation();
+
   static Future<Map<dynamic, dynamic>> initialize() => _backend.initialize();
   static Future<Map<dynamic, dynamic>> refreshSubscription() =>
       _backend.refreshSubscription();

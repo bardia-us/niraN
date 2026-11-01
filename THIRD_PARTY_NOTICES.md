@@ -50,3 +50,10 @@ The complete prebuilt-binary license is distributed as
 Flutter and Dart dependencies retain their respective licenses. Flutter emits
 their generated notices in `data/flutter_assets/NOTICES.Z` in every release
 bundle.
+
+
+## Aether and Psiphon (Windows 0.4.1)
+Aether 2.4.0 source: https://github.com/patterniha/Aether/tree/d58f9d568083129ce2c767c85054021eb3ee6a38 (AGPL-3.0).
+Psiphon tunnel core and bundled dependencies retain the GPL-3.0 and third-party notices in `aether/LICENSES` and `aether/NOTICE.txt`.
+Our single-file `aether/src/https.rs` patch enables peer/hostname checks for HTTPS API/DoH and loads Windows ROOT certificates. Source patch and build recipe are included under `aether/source-patches`; exact native and helper hashes are in `aether/runtime-manifest.json` and `aether/helpers-manifest.json`. The underlying protocol release remains 2.4.0. Native tests reject untrusted API certificates and wrong hostnames. Upstream CLI help text about unchecked API certificates is stale for this patched build.
+Microsoft VC runtime redistribution DLLs are provided app-locally next to Aether; their hashes are recorded with helper inputs. Xray and sing-box versions are unchanged.

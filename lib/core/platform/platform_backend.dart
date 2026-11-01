@@ -42,3 +42,28 @@ abstract interface class NiranPlatformBackend {
 abstract interface class NiranRestartableBackend {
   Future<void> restartApplication();
 }
+
+/// Optional profile provisioning contract. Existing platform backends need not
+/// implement Aether and cannot silently claim to support these actions.
+abstract interface class NiranAetherBackend {
+  Future<Map<dynamic, dynamic>> getAetherProfile(String id);
+  Future<Map<dynamic, dynamic>> saveAetherProfile({
+    String? id,
+    required String name,
+    required Map<String, Object?> values,
+  });
+  Future<Map<dynamic, dynamic>> prepareAetherProfile(
+    String id, {
+    bool rescan = false,
+  });
+  Future<Map<dynamic, dynamic>> renewAetherIdentity(String id);
+  Future<bool> cancelAetherPreparation();
+}
+
+/// Scan an editor draft independently of saved profiles and active identities.
+abstract interface class NiranAetherDraftBackend {
+  Future<Map<dynamic, dynamic>> scanAetherDraft({
+    required String previewId,
+    required Map<String, Object?> values,
+  });
+}

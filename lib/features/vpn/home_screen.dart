@@ -15,7 +15,7 @@ import '../../core/widgets/glass_surface.dart';
 import '../../core/widgets/clay_surface.dart';
 import '../../core/widgets/glass_dialog.dart';
 import '../../core/widgets/glass_menu.dart';
-import '../../core/widgets/country_flag_badge.dart';
+import '../../core/widgets/server_name_label.dart';
 import '../../core/widgets/interactive_depth.dart';
 import '../../core/widgets/operation_error.dart';
 import '../../core/widgets/desktop_page_heading.dart';
@@ -531,11 +531,13 @@ class _ConnectionCard extends StatelessWidget {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Tooltip(
-                                  message:
-                                      '${selected.protocol} · ${selected.transport} · ${selected.security}',
-                                  child: CountryRemarkText(
-                                    remark: selected.name,
-                                    fallbackCountry: selected.country,
+                                  message: selected.isAether
+                                      ? selected.aetherDescription
+                                      : '${selected.protocol} · ${selected.transport} · ${selected.security}',
+                                  child: ServerNameLabel(
+                                    server: selected,
+                                    connection: connection,
+
                                     style: Theme.of(context)
                                         .textTheme
                                         .titleMedium
@@ -545,7 +547,9 @@ class _ConnectionCard extends StatelessWidget {
                                 const SizedBox(height: 2),
                                 if (!veryTight)
                                   Text(
-                                    '${selected.protocol} · ${selected.transport} · ${selected.security}',
+                                    selected.isAether
+                                        ? selected.aetherDescription
+                                        : '${selected.protocol} · ${selected.transport} · ${selected.security}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                   ),
@@ -592,9 +596,9 @@ class _ConnectionCard extends StatelessWidget {
                                   _ =>
                                     selected.ping == null
                                         ? Theme.of(context).colorScheme.outline
-                                        : selected.ping! < 150
+                                        : selected.ping! <= 200
                                         ? context.semanticColors.success
-                                        : selected.ping! < 350
+                                        : selected.ping! <= 400
                                         ? context.semanticColors.warning
                                         : Theme.of(context).colorScheme.error,
                                 },

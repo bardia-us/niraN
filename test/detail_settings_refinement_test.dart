@@ -184,7 +184,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byType(ExpansionTile), findsNothing);
-    expect(find.byType(TextField), findsNWidgets(4));
+    expect(find.byType(TextField), findsNWidgets(5));
     expect(find.byType(ProfileChoiceField), findsNWidgets(2));
     expect(
       tester.getTopLeft(find.text('General information')).dy,

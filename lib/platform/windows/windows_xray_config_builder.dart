@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'windows_ech_outbound_policy.dart';
 import 'windows_server_record.dart';
 import 'windows_routing_policy.dart';
 import 'windows_tls_certificate_policy.dart';
@@ -51,10 +52,22 @@ final class WindowsXrayConfigBuilder {
         }),
         'tag': outboundTag,
       });
+      WindowsEchOutboundPolicy.attach(
+        outbounds,
+        servers[index],
+        proxyTag: outboundTag,
+      );
       rules.add({
         'type': 'field',
         'inboundTag': [inboundTag, '$inboundTag-http'],
         'outboundTag': outboundTag,
+      });
+    }
+    if (outbounds.any((outbound) => '${outbound['tag']}'.endsWith('-ech'))) {
+      outbounds.add({
+        'tag': 'direct',
+        'protocol': 'freedom',
+        'settings': <String, Object?>{},
       });
     }
     return const JsonEncoder.withIndent('  ').convert({
@@ -96,7 +109,7 @@ final class WindowsXrayConfigBuilder {
       'log': {'loglevel': '${settings['xrayLogLevel'] ?? 'warning'}'},
       'dns': _dns(settings),
       'inbounds': _inbounds(settings),
-      'outbounds': [
+      'outbounds': <Map<String, Object?>>[
         _proxyOutbound(server, settings),
         {
           'tag': 'dns-out',
@@ -136,6 +149,10 @@ final class WindowsXrayConfigBuilder {
         blockQuic: _shouldBlockQuic(settings),
       ),
     };
+    WindowsEchOutboundPolicy.attach(
+      config['outbounds']! as List<Map<String, Object?>>,
+      server,
+    );
     if (_bool(settings, 'enableLocalDns', true) &&
         _bool(settings, 'enableFakeDns', false)) {
       config['fakedns'] = [
@@ -432,7 +449,29 @@ final class WindowsXrayConfigBuilder {
             headerType.isNotEmpty &&
             headerType != 'none') {
           result['tcpSettings'] = {
-            'header': {'type': headerType},
+            'header': {
+              'type': headerType,
+              if (headerType.toLowerCase() == 'http')
+                'request': {
+                  'version': '1.1',
+                  'method': 'GET',
+                  'path': _csv(server.parameters['path']).isEmpty
+                      ? ['/']
+                      : _csv(server.parameters['path']),
+                  'headers': {
+                    if (_csv(server.parameters['host']).isNotEmpty)
+                      'Host': _csv(server.parameters['host']),
+                    'User-Agent': [
+                      '${settings['defaultUserAgent'] ?? ''}'.trim().isNotEmpty
+                          ? '${settings['defaultUserAgent']}'.trim()
+                          : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+                    ],
+                    'Accept-Encoding': ['gzip, deflate'],
+                    'Connection': ['keep-alive'],
+                    'Pragma': 'no-cache',
+                  },
+                },
+            },
           };
         }
       case 'hysteria':

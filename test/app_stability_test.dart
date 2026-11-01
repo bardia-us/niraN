@@ -380,7 +380,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Servers').last);
     await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.more_vert_rounded).first);
+    final menuIcon = find.descendant(
+      of: find.byKey(const ValueKey('server-menu-a')),
+      matching: find.byIcon(Icons.more_vert_rounded),
+    );
+    await tester.tap(menuIcon);
+    await tester.pumpAndSettle();
     await pumpGlassRoute(tester, find.text('Delete'));
     await tester.tap(find.text('Delete'));
     await pumpGlassRoute(tester, find.widgetWithText(FilledButton, 'Delete'));
@@ -597,7 +602,12 @@ void main() {
     await controller.updateSettings({'performanceMode': true});
     await tester.pumpAndSettle();
     expect(find.byType(BackdropFilter), findsWidgets);
-    await tester.tap(find.byIcon(Icons.more_vert_rounded).first);
+    final menuIcon = find.descendant(
+      of: find.byKey(const ValueKey('server-menu-a')),
+      matching: find.byIcon(Icons.more_vert_rounded),
+    );
+    await tester.tap(menuIcon);
+    await tester.pumpAndSettle();
     await pumpGlassRoute(tester, find.text('Server information'));
     expect(find.text('Server information'), findsOneWidget);
     expect(find.text('Delete'), findsOneWidget);

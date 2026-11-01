@@ -11,6 +11,13 @@ import '../../core/registration/device_registration.dart';
 import '../../core/startup_trace.dart';
 import '../../features/vpn/home_layout.dart';
 import 'windows_native_host.dart';
+import 'windows_custom_profile.dart';
+import 'windows_custom_runtime_config.dart';
+import 'windows_custom_tun_config.dart';
+import 'windows_custom_preflight.dart';
+import 'aether/windows_aether_options.dart';
+import 'aether/windows_aether_session.dart';
+
 import 'windows_auto_start.dart';
 import 'windows_real_delay.dart';
 import 'windows_remote_access.dart';
@@ -18,6 +25,7 @@ import 'windows_server_record.dart';
 import 'windows_sing_box_tun_config_builder.dart';
 import 'windows_subscription_parser.dart';
 import 'windows_xray_config_builder.dart';
+import 'windows_ech_outbound_policy.dart';
 import 'windows_core_selection.dart';
 import 'windows_sing_box_proxy_config_builder.dart';
 import 'windows_routing_policy.dart';
@@ -25,10 +33,57 @@ import 'windows_traffic.dart';
 import 'windows_access_diagnostics.dart';
 import 'windows_network_diagnostics.dart';
 
+part 'windows_multicore_backend.dart';
+
 final class WindowsPlatformBackend
-    implements NiranPlatformBackend, NiranRestartableBackend {
+    implements
+        NiranPlatformBackend,
+        NiranRestartableBackend,
+        NiranAetherBackend,
+        NiranAetherDraftBackend {
+  final Set<String> _localAetherIds = {};
+  bool _localAetherLoadFailure = false;
+  WindowsAetherSession? _aetherSession;
+  WindowsAetherSession? _aetherPreparation;
+  List<String>? _customTrafficInputs;
+  int _connectionEpoch = 0;
+  bool _validatingCustomCore = false;
+  final Future<void> Function(WindowsServerRecord)? _customCorePreflight;
+  WindowsAetherSession? _customProbeSession;
+
+  @override
+  Future<Map<dynamic, dynamic>> getAetherProfile(String id) async =>
+      _readAetherProfile(id);
+  @override
+  Future<Map<dynamic, dynamic>> saveAetherProfile({
+    String? id,
+    required String name,
+    required Map<String, Object?> values,
+  }) => _withServerMutation(() => _saveLocalAether(id, name, values));
+  @override
+  Future<Map<dynamic, dynamic>> prepareAetherProfile(
+    String id, {
+    bool rescan = false,
+  }) => _prepareLocalAether(id, rescan: rescan);
+  @override
+  Future<Map<dynamic, dynamic>> renewAetherIdentity(String id) =>
+      _prepareLocalAether(id, renew: true);
+  @override
+  Future<bool> cancelAetherPreparation() async {
+    final session = _aetherPreparation;
+    if (session == null) return false;
+    await session.stop();
+    return true;
+  }
+
+  @override
+  Future<Map<dynamic, dynamic>> scanAetherDraft({
+    required String previewId,
+    required Map<String, Object?> values,
+  }) => _scanAetherDraft(previewId, values);
   WindowsPlatformBackend({
     WindowsNativeHostApi? host,
+    Future<void> Function(WindowsServerRecord)? customCorePreflight,
     Directory? dataDirectory,
     Future<void> Function(int port)? proxyReadinessProbe,
     Future<void> Function()? tunReadinessProbe,
@@ -41,7 +96,8 @@ final class WindowsPlatformBackend
     Future<void>? startupReady,
     bool? useSingBoxTunFrontend,
     TrafficCounterQuery? trafficCounterQuery,
-  }) : _host = host ?? MethodChannelWindowsNativeHost(),
+  }) : _customCorePreflight = customCorePreflight,
+       _host = host ?? MethodChannelWindowsNativeHost(),
        _dataDirectory = dataDirectory ?? _defaultDataDirectory(),
        _proxyReadinessProbe = proxyReadinessProbe,
        _tunReadinessProbe = tunReadinessProbe,
@@ -141,6 +197,7 @@ final class WindowsPlatformBackend
   WindowsSubscriptionUsage _usage = const WindowsSubscriptionUsage();
   final Set<String> _hiddenIds = {};
   final Map<String, Map<String, String>> _profileOverrides = {};
+  Future<void> _stateProtectionWrites = Future<void>.value();
   final Map<bool, List<String>> _iranCidrsCache = {};
   List<String> _manualOrderIds = [];
   final List<Map<String, Object?>> _logs = [];
@@ -153,6 +210,7 @@ final class WindowsPlatformBackend
   int _pingGeneration = 0;
   Completer<void> _pingCancellation = Completer<void>();
   int _nextPingGeneration() {
+    if (_customProbeSession != null) unawaited(_customProbeSession!.stop());
     if (!_pingCancellation.isCompleted) _pingCancellation.complete();
     _pingCancellation = Completer<void>();
     return ++_pingGeneration;
@@ -248,6 +306,7 @@ final class WindowsPlatformBackend
     StartupTrace.mark(StartupPhase.settingsFilesLoaded);
     // State and cache load in parallel. Apply persisted edits only after both
     // complete, including recovery from a cache write followed by state failure.
+    await _loadLocalAether();
     _servers = _servers.map(_applyProfileOverride).toList(growable: false);
     _buildConfig = Map<String, Object?>.from(await _host.getBuildConfig());
     _appVersion = '${_buildConfig['appVersion'] ?? _appVersionFallback}';
@@ -366,6 +425,14 @@ final class WindowsPlatformBackend
     WindowsSubscriptionParseResult result, {
     required bool emit,
   }) async {
+    result.requireCompleteCustomProfiles();
+    if (result.records.any(
+      (s) => _localAetherIds.contains(s.id) || s.id.startsWith('custom_local_'),
+    )) {
+      throw const FormatException(
+        'Subscription profile collides with a local identity',
+      );
+    }
     final previouslySelected = _server(_selectedId ?? '');
     // Capture only after the awaited fetch/parse. A failed network request
     // must not undo a reorder or selection made while it was pending.
@@ -395,17 +462,18 @@ final class WindowsPlatformBackend
         ..addAll(before.overrides);
     }
 
+    var cacheCommitted = false;
     try {
       // An explicit successful refresh restores authoritative source order.
       // Keep saved/manual order on restart and on a failed refresh only.
-      // Refresh is authoritative for fingerprints only; retain unrelated
-      // local TLS edits, and restore everything if the commit fails.
-      for (final server in result.records) {
-        _profileOverrides[server.id]?.remove('fp');
-      }
-      _servers = result.records
-          .map(_applyProfileOverride)
-          .toList(growable: false);
+      // The subscription is authoritative for every field, not just fp.
+      // Rollback restores the complete override snapshot if commit fails.
+      _profileOverrides.clear();
+      result.requireCompleteCustomProfiles();
+      _servers = [
+        ...result.records,
+        ...before.servers.where((s) => _localAetherIds.contains(s.id)),
+      ];
       _manualOrderIds = [];
       if (previouslySelected != null &&
           !_servers.any((server) => server.id == _selectedId)) {
@@ -422,10 +490,11 @@ final class WindowsPlatformBackend
       }
       _usage = WindowsSubscriptionUsage.fromHeader(remote.usageHeader);
       _lastUpdated = DateTime.now().millisecondsSinceEpoch;
-      _hiddenIds.clear();
+      _hiddenIds.removeWhere((id) => !_localAetherIds.contains(id));
       _subscriptionError = null;
       _ensureSelection();
       await _persistSubscriptionCache();
+      cacheCommitted = true;
       await _persistState();
       _log(
         'info',
@@ -444,6 +513,16 @@ final class WindowsPlatformBackend
       // Do not expose source-order replacement when local persistence failed.
       // Publication/events happen only after both writes completed.
       rollback();
+      if (cacheCommitted) {
+        try {
+          await _persistSubscriptionCache();
+        } on Object {
+          _log(
+            'warning',
+            'Could not restore stored subscription after failed settings commit',
+          );
+        }
+      }
       rethrow;
     }
   }
@@ -453,9 +532,17 @@ final class WindowsPlatformBackend
       _withServerMutation(() => _selectServer(id));
 
   Future<List<dynamic>> _selectServer(String id) async {
+    if (_transitioning) {
+      throw _platformError(
+        'busy',
+        'A connection transition is already in progress',
+      );
+    }
     final server = _server(id);
     if (server == null) throw _platformError('not_found', 'Server not found');
     final switching = _connection['state'] == 'connected' && _selectedId != id;
+    if (switching) _preflightCoreProfile(server, _settings);
+    final previousSelection = _selectedId;
     _selectedId = id;
     _emitTraffic();
     final optimistic = _safeServers();
@@ -463,7 +550,20 @@ final class WindowsPlatformBackend
     _log('info', switching ? 'Server switch requested' : 'Server selected');
     await _persistState();
     if (switching) {
-      await _restartWith(server, switching: true);
+      try {
+        await _restartWith(server, switching: true);
+      } catch (_) {
+        if (_connection['serverId'] != server.id &&
+            const {
+              'connected',
+              'disconnected',
+            }.contains(_connection['state'])) {
+          _selectedId = previousSelection;
+          await _persistState();
+          _emit('servers', _safeServers());
+        }
+        rethrow;
+      }
     } else if (_connection['state'] != 'connected') {
       await _startConnection(server);
     }
@@ -484,6 +584,16 @@ final class WindowsPlatformBackend
         ids.toSet().length != ids.length ||
         !ids.toSet().containsAll(visibleIds)) {
       throw _platformError('invalid_order', 'Server order is invalid');
+    }
+    final localPositions = ids
+        .map((id) => _localAetherIds.contains(id))
+        .toList();
+    final firstLocal = localPositions.indexOf(true);
+    if (firstLocal >= 0 && localPositions.skip(firstLocal).contains(false)) {
+      throw _platformError(
+        'invalid_order',
+        'Aether profiles must remain in their section',
+      );
     }
     final byId = {for (final server in _servers) server.id: server};
     final hidden = _servers.where((server) => _hiddenIds.contains(server.id));
@@ -507,6 +617,12 @@ final class WindowsPlatformBackend
   ) async {
     final index = _servers.indexWhere((server) => server.id == id);
     if (index < 0) throw _platformError('not_found', 'Server not found');
+    if (_servers[index].isCustom) {
+      throw _platformError(
+        'custom_profile',
+        'Custom profiles keep their own configuration',
+      );
+    }
     final finalMask = (values['fm'] ?? '').trim();
     if (finalMask.isNotEmpty) {
       final decoded = jsonDecode(finalMask);
@@ -526,12 +642,15 @@ final class WindowsPlatformBackend
         'sni',
         'alpn',
         'echConfigList',
+        'echOutbound',
       ])
-        if (values.containsKey(key)) key: values[key]!.trim(),
+        if (values.containsKey(key))
+          key: key == 'echOutbound' && values[key]!.trim().isNotEmpty
+              ? values[key]!
+              : values[key]!.trim(),
       // Clearing the canonical value must also clear the share-link alias.
       if (values.containsKey('echConfigList')) 'ech': '',
     };
-    _profileOverrides[id] = override;
     final parameters = Map<String, String>.from(_servers[index].parameters);
     for (final entry in override.entries) {
       if (entry.value.isEmpty) {
@@ -541,8 +660,34 @@ final class WindowsPlatformBackend
       }
     }
     final updated = _servers[index].copyWithParameters(parameters);
+    try {
+      WindowsEchOutboundPolicy.validate(updated);
+    } on FormatException catch (error) {
+      throw _platformError('invalid_ech_outbound', error.message);
+    }
+    if (_connection['state'] == 'connected' && _connection['serverId'] == id) {
+      _preflightCoreProfile(updated, _settings);
+    }
+    final previousServer = _servers[index];
+    final previousOverride = _profileOverrides[id];
+    _profileOverrides[id] = override;
     _servers = [..._servers]..[index] = updated;
-    await Future.wait([_persistState(), _persistSubscriptionCache()]);
+    try {
+      await Future.wait([_persistState(), _persistSubscriptionCache()]);
+    } on Object {
+      _servers = [..._servers]..[index] = previousServer;
+      if (previousOverride == null) {
+        _profileOverrides.remove(id);
+      } else {
+        _profileOverrides[id] = previousOverride;
+      }
+      try {
+        await Future.wait([_persistState(), _persistSubscriptionCache()]);
+      } on Object {
+        _log('warning', 'Could not restore stored profile after a failed save');
+      }
+      rethrow;
+    }
     if (_connection['state'] == 'connected' && _connection['serverId'] == id) {
       await _restartWith(updated, switching: true);
     }
@@ -624,12 +769,22 @@ final class WindowsPlatformBackend
   }
 
   Future<void> _startConnection(WindowsServerRecord server) async {
+    if (_transitioning) {
+      throw _platformError(
+        'busy',
+        'A connection transition is already in progress',
+      );
+    }
+    final epoch = ++_connectionEpoch;
     final timing = Stopwatch()..start();
     _transitioning = true;
     _setConnection('preparing', server);
     try {
       _setConnection('connecting', server);
       await _startCorePipeline(server, timing);
+      if (epoch != _connectionEpoch) {
+        throw _platformError('cancelled', 'Connection cancelled');
+      }
       await _startTraffic(server);
       _setConnection('connected', server);
       _log('info', 'Connection timing: ready ${timing.elapsedMilliseconds}ms');
@@ -649,6 +804,10 @@ final class WindowsPlatformBackend
     } on Object catch (error) {
       _expectXray = false;
       await _bestEffortCleanup();
+      if (epoch != _connectionEpoch) {
+        _setConnection('disconnected', server);
+        return;
+      }
       if (await _enforceAccessGate(error, cleanup: false)) rethrow;
       _setConnection('error', server, error: _connectionUserError(error));
       _log('error', 'Connection failed: ${_safeError(error)}');
@@ -659,14 +818,43 @@ final class WindowsPlatformBackend
   }
 
   // Choosing a proxy Core alone must never activate TUN.
+  void _preflightCoreProfile(
+    WindowsServerRecord server,
+    Map<String, Object?> settings,
+  ) {
+    if (server.isCustom) {
+      _validateCustomRuntime(server);
+      return;
+    }
+    if (WindowsCoreSelection.forProtocol(settings, server.protocol) !=
+        WindowsProxyCore.singBox) {
+      return;
+    }
+    final reason = WindowsCoreSelection.singBoxUnsupportedReason(
+      server,
+      settings,
+    );
+    if (reason != null) {
+      throw _platformError('unsupported_core_profile', reason);
+    }
+    _singBoxConfigBuilder.outbound(server, settings);
+  }
+
   bool get _usesSingBoxTun =>
       _tunEnabled &&
-      (_singBoxTunFrontendEnabled || _activeCore == WindowsProxyCore.singBox);
+      (_singBoxTunFrontendEnabled ||
+          _activeCore == WindowsProxyCore.singBox ||
+          _activeServer?.isCustom == true);
 
   Future<void> _startCorePipeline(
     WindowsServerRecord server,
     Stopwatch timing,
   ) async {
+    if (server.isCustom) {
+      await _startCustomPipeline(server, timing);
+      return;
+    }
+    _customTrafficInputs = null;
     _activeCore = WindowsCoreSelection.forProtocol(_settings, server.protocol);
     if (_activeCore == WindowsProxyCore.singBox) {
       final reason = WindowsCoreSelection.singBoxUnsupportedReason(
@@ -864,12 +1052,21 @@ final class WindowsPlatformBackend
 
   @override
   Future<void> disconnect() async {
+    if (_transitioning && (_aetherSession != null || _validatingCustomCore)) {
+      _connectionEpoch++;
+      await _aetherSession?.stop();
+      await _stopCorePipeline();
+      _connection = _disconnectedConnection();
+      _emit('connectionState', _connection);
+      return;
+    }
     if (_transitioning) {
       throw _platformError(
         'busy',
         'A connection transition is already in progress',
       );
     }
+    _connectionEpoch++;
     _transitioning = true;
     _setConnection('stopping', _activeServer);
     _expectXray = false;
@@ -934,7 +1131,27 @@ final class WindowsPlatformBackend
     required bool switching,
   }) async {
     if (_transitioning) throw _platformError('busy', 'Connection is busy');
+    _preflightCoreProfile(server, _settings);
+    final epoch = ++_connectionEpoch;
     _transitioning = true;
+    _validatingCustomCore = server.isCustom;
+    try {
+      if (server.customProfile?.kind == 'aether') {
+        await _newAetherSession().verifyRuntime();
+      }
+      if (server.customProfile?.kind == 'json') {
+        await _preflightCustomNative(server);
+      }
+      if (epoch != _connectionEpoch) {
+        throw _platformError('cancelled', 'Connection cancelled');
+      }
+    } catch (_) {
+      _transitioning = false;
+      rethrow;
+    } finally {
+      _validatingCustomCore = false;
+    }
+
     _setConnection(switching ? 'switching' : 'restarting', server);
     try {
       _publicIpClient?.close(force: true);
@@ -947,6 +1164,9 @@ final class WindowsPlatformBackend
       await _stopCorePipeline(preserveSystemProxyPreference: true);
       final timing = Stopwatch()..start();
       await _startCorePipeline(server, timing);
+      if (epoch != _connectionEpoch) {
+        throw _platformError('cancelled', 'Connection cancelled');
+      }
       await _startTraffic(server);
       _setConnection('connected', server);
       _startMonitor();
@@ -961,6 +1181,10 @@ final class WindowsPlatformBackend
     } on Object catch (error) {
       _expectXray = false;
       await _bestEffortCleanup();
+      if (epoch != _connectionEpoch) {
+        _setConnection('disconnected', server);
+        return;
+      }
       if (await _enforceAccessGate(error, cleanup: false)) rethrow;
       _setConnection('error', server, error: _connectionUserError(error));
       rethrow;
@@ -1093,6 +1317,8 @@ final class WindowsPlatformBackend
         final activeId = _connection['serverId']?.toString();
         final delay = server.id == activeId
             ? await _measureRealDelay(_localHttpPort, trace: true)
+            : server.isCustom
+            ? await _measureCustomLatency(server, generation)
             : await tcpPingServer(server.id);
         if (generation != _pingGeneration) return;
         server
@@ -1141,6 +1367,12 @@ final class WindowsPlatformBackend
     List<WindowsServerRecord> servers,
     int generation,
   ) async {
+    final custom = servers.where((s) => s.isCustom).toList();
+    for (final server in custom) {
+      if (generation != _pingGeneration) return;
+      await _runCustomLatency(server, generation);
+    }
+    servers = servers.where((s) => !s.isCustom).toList();
     for (final core in WindowsProxyCore.values) {
       if (generation != _pingGeneration) return;
       final records = servers
@@ -1754,6 +1986,11 @@ final class WindowsPlatformBackend
       'classic',
     });
     final enablingTun = values['tunEnabled'] == true && !_tunEnabled;
+    if (changedNetworkSetting && _connection['state'] == 'connected') {
+      final server = _activeServer;
+      // Reject before persistence/events or stopping a healthy Core.
+      if (server != null) _preflightCoreProfile(server, updated);
+    }
     if (enablingTun) {
       // Validate before changing state or stopping a healthy Core.
       await _host.validateTunPrerequisites();
@@ -1967,11 +2204,21 @@ final class WindowsPlatformBackend
               _connection['state'] != 'connected') {
             return;
           }
+          final countryCode =
+              [
+                    payload['country_code'],
+                    payload['countryCode'],
+                    payload['country'],
+                  ]
+                  .whereType<String>()
+                  .map((value) => value.trim().toUpperCase())
+                  .where((value) => RegExp(r'^[A-Z]{2}$').hasMatch(value))
+                  .firstOrNull ??
+              '';
           _connection = {
             ..._connection,
             'publicIp': ip,
-            'publicCountry':
-                '${payload['country'] ?? payload['country_name'] ?? payload['country_code'] ?? ''}',
+            'publicCountry': countryCode,
             'publicCity': '${payload['city'] ?? ''}',
             'publicIpChecked': true,
           };
@@ -2027,7 +2274,11 @@ final class WindowsPlatformBackend
           ..findProxy = (_) => 'DIRECT';
         _trafficClient = client;
         try {
-          return await queryXrayTraffic(client, port);
+          return await queryXrayTraffic(
+            client,
+            port,
+            inboundTags: _customTrafficInputs,
+          );
         } finally {
           client.close(force: true);
           if (identical(_trafficClient, client)) _trafficClient = null;
@@ -2075,7 +2326,9 @@ final class WindowsPlatformBackend
       if (_expectTunFrontend) {
         tunStatus = await _host.getTunFrontendStatus();
       }
-      final xrayRunning = status['running'] == true;
+      final xrayRunning =
+          status['running'] == true &&
+          (_aetherSession == null || _aetherSession!.socksPort != null);
       final tunRunning = !_expectTunFrontend || tunStatus?['running'] == true;
       if (xrayRunning && tunRunning) return;
       _expectXray = false;
@@ -2191,6 +2444,9 @@ final class WindowsPlatformBackend
       _trafficClient = null;
       _trafficMetricsPort = null;
     }
+    await _aetherSession?.stop();
+    _aetherSession = null;
+    _customTrafficInputs = null;
     final systemProxyWasEnabled = _systemProxyEnabled;
     final shouldStopTunFrontend = _expectTunFrontend || _tunFrontendMayExist;
     _monitor?.cancel();
@@ -2428,6 +2684,26 @@ final class WindowsPlatformBackend
           );
       }
       final settings = payload['settings'];
+      final protectedOverrides = payload['protectedProfileOverrides'];
+      if (protectedOverrides is String && protectedOverrides.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(
+            await _host.unprotectData(protectedOverrides),
+          );
+          if (decoded is! Map) {
+            throw const FormatException('Invalid protected profile envelope');
+          }
+          for (final entry in decoded.entries) {
+            final fields = entry.value;
+            if (fields is Map && fields['echOutbound'] is String) {
+              (_profileOverrides['${entry.key}'] ??= {})['echOutbound'] =
+                  fields['echOutbound'] as String;
+            }
+          }
+        } on Object {
+          _log('warning', 'Ignored unreadable encrypted ECH profile settings');
+        }
+      }
       if (settings is Map) {
         final legacyTun =
             !settings.containsKey('tunEnabled') &&
@@ -2520,19 +2796,50 @@ final class WindowsPlatformBackend
     }
   }
 
-  Future<void> _persistState() => _writeJson(_stateFile, {
-    'settingsSchemaVersion': _settingsSchemaVersion,
-    'selectedId': _selectedId,
-    'hiddenIds': _hiddenIds.toList(growable: false),
-    'profileOverrides': _profileOverrides,
-    'manualOrderIds': _manualOrderIds,
-    'settings': _settings,
-    'openCount': _openCount,
-  });
+  Future<void> _persistState() {
+    // Snapshot before awaiting DPAPI; preserve call order even if encryption
+    // finishes later. A helper may carry credentials and must not enter the
+    // ordinary settings JSON in clear text.
+    final helpers = {
+      for (final entry in _profileOverrides.entries)
+        if ((entry.value['echOutbound'] ?? '').trim().isNotEmpty)
+          entry.key: {'echOutbound': entry.value['echOutbound']!},
+    };
+    final snapshot = <String, Object?>{
+      'settingsSchemaVersion': _settingsSchemaVersion,
+      'selectedId': _selectedId,
+      'hiddenIds': _hiddenIds.toList(growable: false),
+      'profileOverrides': {
+        for (final entry in _profileOverrides.entries)
+          entry.key: {
+            for (final field in entry.value.entries)
+              if (field.key != 'echOutbound') field.key: field.value,
+          },
+      },
+      'manualOrderIds': List<String>.of(_manualOrderIds),
+      'settings': Map<String, Object?>.from(_settings),
+      'openCount': _openCount,
+    };
+    final request = _stateProtectionWrites.catchError((Object _) {}).then((
+      _,
+    ) async {
+      if (helpers.isNotEmpty) {
+        snapshot['protectedProfileOverrides'] = await _host.protectData(
+          jsonEncode(helpers),
+        );
+      }
+      await _writeJson(_stateFile, snapshot);
+    });
+    _stateProtectionWrites = request;
+    return request;
+  }
 
   Future<void> _persistSubscriptionCache() {
     final plain = jsonEncode({
-      'servers': _servers.map((server) => server.toPrivateJson()).toList(),
+      'servers': _servers
+          .where((server) => !_localAetherIds.contains(server.id))
+          .map((server) => server.toPrivateJson())
+          .toList(),
       'usage': _usage.toJson(),
       'lastUpdated': _lastUpdated,
     });
@@ -2602,6 +2909,7 @@ final class WindowsPlatformBackend
   }
 
   WindowsServerRecord _applyProfileOverride(WindowsServerRecord server) {
+    if (server.isCustom) return server;
     final override = _profileOverrides[server.id];
     if (override == null) return server;
     final parameters = Map<String, String>.from(server.parameters);
@@ -2624,9 +2932,27 @@ final class WindowsPlatformBackend
       _servers.where((server) => !_hiddenIds.contains(server.id)).toList();
 
   List<Map<String, Object?>> _safeServers() => _visibleServers
-      .map((server) => server.safeMetadata(_selectedId))
+      .map((server) {
+        final options = server.customProfile?.kind == 'aether'
+            ? WindowsAetherOptions.parse(server.customProfile!.payload)
+            : null;
+        final psiphon = options?.toJson()['psiphon'];
+        final region = options?.text('psiphonRegion') ?? '';
+        return {
+          ...server.safeMetadata(_selectedId),
+          'origin': _localAetherIds.contains(server.id)
+              ? 'local'
+              : 'subscription',
+          'infoAllowed': !server.isCustom,
+          if (options != null) ...{
+            'aetherProtocol': psiphon == 'only' ? 'psiphon' : options.protocol,
+            'psiphon': psiphon != 'off',
+            'psiphonRegion': region,
+            'country': psiphon != 'off' ? region : server.country,
+          },
+        };
+      })
       .toList(growable: false);
-
   int get _deletedCount =>
       _servers.where((server) => _hiddenIds.contains(server.id)).length;
 

@@ -10,6 +10,36 @@ final class TrafficCounters {
   final int upload;
   final int download;
 
+  /// Count only the application's entrance, never auxiliary/chained outbounds.
+  factory TrafficCounters.fromXrayInboundMetrics(
+    Map<dynamic, dynamic> payload,
+    Iterable<String> tags,
+  ) {
+    final selected = tags.toSet();
+    if (selected.isEmpty || selected.any((tag) => tag.isEmpty)) {
+      throw const FormatException('Application traffic inputs are unavailable');
+    }
+    final stats = payload['stats'];
+    final inputs = stats is Map ? stats['inbound'] : null;
+    var upload = 0;
+    var download = 0;
+    for (final tag in selected) {
+      final value = inputs is Map ? inputs[tag] : null;
+      if (value is! Map ||
+          value['uplink'] is! int ||
+          value['downlink'] is! int ||
+          (value['uplink'] as int) < 0 ||
+          (value['downlink'] as int) < 0) {
+        throw const FormatException(
+          'Application traffic counters are unavailable',
+        );
+      }
+      upload += value['uplink'] as int;
+      download += value['downlink'] as int;
+    }
+    return TrafficCounters(upload, download);
+  }
+
   /// Xray Metrics includes other outbounds; only count the selected proxy.
   factory TrafficCounters.fromXrayMetrics(Map<dynamic, dynamic> payload) {
     final stats = payload['stats'];
@@ -390,8 +420,12 @@ final class WindowsTrafficMonitor {
 }
 
 /// The caller owns this client's lifecycle. No system proxy or redirects.
-Future<TrafficCounters> queryXrayTraffic(HttpClient client, int port) async {
-  return _readXrayTraffic(client, port).timeout(
+Future<TrafficCounters> queryXrayTraffic(
+  HttpClient client,
+  int port, {
+  Iterable<String>? inboundTags,
+}) async {
+  return _readXrayTraffic(client, port, inboundTags: inboundTags).timeout(
     const Duration(milliseconds: 900),
     onTimeout: () {
       // Future.timeout alone does not cancel a response body/socket. This
@@ -402,7 +436,11 @@ Future<TrafficCounters> queryXrayTraffic(HttpClient client, int port) async {
   );
 }
 
-Future<TrafficCounters> _readXrayTraffic(HttpClient client, int port) async {
+Future<TrafficCounters> _readXrayTraffic(
+  HttpClient client,
+  int port, {
+  Iterable<String>? inboundTags,
+}) async {
   final request = await client.getUrl(
     Uri.parse('http://127.0.0.1:$port/debug/vars'),
   );
@@ -420,5 +458,7 @@ Future<TrafficCounters> _readXrayTraffic(HttpClient client, int port) async {
   }
   final root = jsonDecode(utf8.decode(bytes));
   if (root is! Map) throw const FormatException('Metrics response is invalid');
-  return TrafficCounters.fromXrayMetrics(root);
+  return inboundTags == null
+      ? TrafficCounters.fromXrayMetrics(root)
+      : TrafficCounters.fromXrayInboundMetrics(root, inboundTags);
 }

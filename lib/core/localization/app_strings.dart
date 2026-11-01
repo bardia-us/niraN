@@ -402,6 +402,12 @@ class AppStrings {
       'cipherSuites': 'Cipher suites',
       'cipherSuitesHint': 'Colon-separated Xray TLS cipher suite names',
       'finalMaskHint': 'Raw Xray FinalMask JSON object',
+      'echOutboundHint':
+          'Raw Xray helper outbound JSON; use a unique tag. Required for h2c ECH.',
+      'echOutboundRequired': 'h2c ECH requires an ECH outbound.',
+      'echConfigRequired': 'Enter an ECH Config List for this outbound.',
+      'echOutboundInvalid':
+          'Enter one JSON object with a tag and protocol (up to 32768 characters).',
       'invalidJson': 'Invalid JSON',
       'finalMaskObjectError': 'FinalMask must be a JSON object.',
       'allowInsecureUnsupported':
@@ -785,6 +791,12 @@ class AppStrings {
       'cipherSuites': 'مجموعه‌های رمز TLS',
       'cipherSuitesHint': 'نام‌های Xray TLS با جداکننده دونقطه',
       'finalMaskHint': 'شیء JSON خام FinalMask برای Xray',
+      'echOutboundHint':
+          'خروجی کمکی Xray با JSON خام و تگ یکتا؛ برای ECH با h2c ضروری است.',
+      'echOutboundRequired': 'برای ECH با h2c باید خروجی کمکی وارد کنی.',
+      'echConfigRequired': 'برای این خروجی، ECH Config List را وارد کن.',
+      'echOutboundInvalid':
+          'یک شیء JSON با tag و protocol وارد کن (حداکثر ۳۲۷۶۸ نویسه).',
       'invalidJson': 'JSON نامعتبر است',
       'finalMaskObjectError': 'FinalMask باید یک شیء JSON باشد.',
       'allowInsecureUnsupported':

@@ -98,8 +98,11 @@ final class HttpsWindowsRegistryTransport implements WindowsRegistryTransport {
           )
           ..headers.set(
             HttpHeaders.userAgentHeader,
-            'niraN-device-access/0.3.7',
+            'niraN-device-access/${payload['app_version'] ?? '0.4.1'}',
           );
+        if (payload['action'] == 'subscription') {
+          request.headers.set('X-Nira-Profile-Version', '1');
+        }
         if (token != null) {
           request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
         }
