@@ -9,6 +9,7 @@ class WindowsAetherOptions {
   static const protocols = ['masque', 'wg', 'gool', 'mim', 'wg-over-masque'];
   static const _fields = {
     'protocol',
+    'endpointHistory',
     'mode',
     'carrier',
     'scan',
@@ -57,6 +58,36 @@ class WindowsAetherOptions {
       if (!_fields.contains(key)) {
         throw FormatException('Unsupported Aether setting: $key');
       }
+    }
+    final history = values['endpointHistory'];
+    if (history != null) {
+      if (history is! Map || history.length > protocols.length) {
+        throw const FormatException('Invalid endpoint history');
+      }
+      final checked = <String, Map<String, String>>{};
+      for (final entry in history.entries) {
+        if (!protocols.contains(entry.key) || entry.value is! Map) {
+          throw const FormatException('Invalid endpoint history mode');
+        }
+        final addresses = Map<String, dynamic>.from(entry.value as Map);
+        if (addresses.keys.any(
+          (key) => !const {
+            'endpoint',
+            'outerEndpoint',
+            'innerEndpoint',
+          }.contains(key),
+        )) {
+          throw const FormatException('Invalid endpoint history field');
+        }
+        if (addresses.values.any((v) => v is! String)) {
+          throw const FormatException('Invalid endpoint history address');
+        }
+        WindowsAetherOptions.fromJson({'protocol': entry.key, ...addresses});
+        checked[entry.key as String] = addresses.map(
+          (k, v) => MapEntry(k, v as String),
+        );
+      }
+      values['endpointHistory'] = checked;
     }
     const aliases = {
       'wireguard': 'wg',
@@ -145,6 +176,7 @@ class WindowsAetherOptions {
       throw const FormatException('TLS fragmentation requires HTTP/2');
     }
     for (final key in values.keys.toList()) {
+      if (key == 'endpointHistory') continue; // Validated structured metadata above.
       if ([
         'fragment',
         'ech',

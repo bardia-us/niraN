@@ -34,14 +34,11 @@ void main() {
       expect(await damaged.readAsString(), '{');
     },
   );
-  test(
-    'missing or non-boolean preferences preserve normal rendering',
-    () async {
-      expect(await readStartupPerformanceMode(directory), false);
-      await File(
-        '${directory.path}/state.json',
-      ).writeAsString('{"settings":{"performanceMode":"true"}}');
-      expect(await readStartupPerformanceMode(directory), false);
-    },
-  );
+  test('fresh install and invalid preferences keep normal rendering', () async {
+    expect(await readStartupPerformanceMode(directory), false);
+    await File(
+      '${directory.path}/state.json',
+    ).writeAsString('{"settings":{"performanceMode":"true"}}');
+    expect(await readStartupPerformanceMode(directory), false);
+  });
 }

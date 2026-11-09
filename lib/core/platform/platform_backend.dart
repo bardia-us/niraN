@@ -1,5 +1,12 @@
 import 'dart:async';
 
+/// The selection was saved, but the connection it triggered could not start.
+final class SavedSelectionConnectionFailure implements Exception {
+  const SavedSelectionConnectionFailure(this.servers, this.cause);
+  final List<dynamic> servers;
+  final Object cause;
+}
+
 /// Platform contract consumed by the shared Flutter application.
 ///
 /// Android implements this contract through Kotlin/VpnService in niraNG. The
@@ -40,7 +47,7 @@ abstract interface class NiranPlatformBackend {
 }
 
 abstract interface class NiranRestartableBackend {
-  Future<void> restartApplication();
+  Future<void> restartApplication({bool asAdministrator = false});
 }
 
 /// Optional profile provisioning contract. Existing platform backends need not
@@ -58,6 +65,12 @@ abstract interface class NiranAetherBackend {
   });
   Future<Map<dynamic, dynamic>> renewAetherIdentity(String id);
   Future<bool> cancelAetherPreparation();
+}
+
+abstract interface class NiranAetherSuggestionBackend {
+  Future<Map<dynamic, dynamic>> getAetherEndpointSuggestion(
+    Map<String, Object?> values,
+  );
 }
 
 /// Scan an editor draft independently of saved profiles and active identities.

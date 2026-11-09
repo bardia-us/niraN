@@ -51,7 +51,7 @@ Name: "{autodesktop}\niraN"; Filename: "{app}\niraN.exe"; Tasks: desktopicon
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"
 
 [Run]
-Filename: "{app}\niraN.exe"; Description: "Launch niraN"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\niraN.exe"; WorkingDir: "{app}"; Description: "Launch niraN"; Flags: shellexec nowait postinstall skipifsilent
 
 #ifndef SkipUninstallCleanup
 [UninstallRun]

@@ -12,6 +12,8 @@
 #include <wincrypt.h>
 #include <security.h>
 #include <netlistmgr.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Networking.Connectivity.h>
 #include <winrt/Windows.Security.Cryptography.h>
 #include <winrt/Windows.System.Profile.h>
 
@@ -19,7 +21,9 @@
 #include <array>
 #include <cstdlib>
 #include <lmcons.h>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -30,6 +34,57 @@
 
 namespace niran {
 namespace {
+
+// Keep profile names and identifiers local to this ephemeral stability token.
+// Only the coarse adapter category is used for persisted suggestions.
+void AddAetherNetworkState(flutter::EncodableMap& values) {
+  using namespace winrt::Windows::Networking::Connectivity;
+  using Network = std::pair<std::string, std::string>;
+  const auto network = [](const ConnectionProfile& profile)
+      -> std::optional<Network> {
+    if (!profile || profile.GetNetworkConnectivityLevel() ==
+                        NetworkConnectivityLevel::None) {
+      return std::nullopt;
+    }
+    const auto adapter = profile.NetworkAdapter();
+    if (!adapter) return std::nullopt;
+
+    std::string kind;
+    if (profile.IsWlanConnectionProfile()) {
+      kind = "wifi";
+    } else if (profile.IsWwanConnectionProfile()) {
+      kind = "mobile";
+    } else if (adapter.IanaInterfaceType() == 6) {
+      kind = "ethernet";
+    } else {
+      return std::nullopt;
+    }
+    const auto id = winrt::to_hstring(adapter.NetworkAdapterId());
+    const auto name = profile.ProfileName();
+    const auto token = std::hash<std::wstring>{}(
+        std::wstring(id.c_str()) + L":" + name.c_str());
+    return Network{kind, std::to_string(token)};
+  };
+
+  try {
+    auto current = network(NetworkInformation::GetInternetConnectionProfile());
+    if (!current) {
+      for (const auto& profile : NetworkInformation::GetConnectionProfiles()) {
+        const auto candidate = network(profile);
+        if (!candidate) continue;
+        if (current && current != candidate) return;
+        current = candidate;
+      }
+    }
+    if (!current) return;
+    values[flutter::EncodableValue("aetherNetworkKind")] =
+        flutter::EncodableValue(current->first);
+    values[flutter::EncodableValue("aetherNetworkToken")] =
+        flutter::EncodableValue(current->second);
+  } catch (const winrt::hresult_error&) {
+    // Windows can withhold network details while a profile is changing.
+  }
+}
 
 bool IsFeedbackWave(const std::vector<uint8_t>& bytes) {
   // Both bundled cues are short PCM recordings. The Codex stereo recording
@@ -611,6 +666,7 @@ void WindowsBackendBridge::HandleMethodCall(
             flutter::EncodableMap values;
             values[flutter::EncodableValue("connected")] = flutter::EncodableValue(connected != VARIANT_FALSE);
             values[flutter::EncodableValue("internet")] = flutter::EncodableValue(internet != VARIANT_FALSE);
+            AddAetherNetworkState(values);
             completion->value = flutter::EncodableValue(values);
             completion->success = true;
           }
@@ -706,8 +762,10 @@ void WindowsBackendBridge::HandleMethodCall(
     return;
   }
   if (method == "exitApplication" || method == "restartApplication") {
-    if (PostMessageW(window_, kExitApplicationMessage,
-                    method == "restartApplication" ? 1 : 0, 0)) {
+    const WPARAM restart = method != "restartApplication"
+                               ? 0
+                               : BoolArgument(call, "asAdministrator") ? 2 : 1;
+    if (PostMessageW(window_, kExitApplicationMessage, restart, 0)) {
       result->Success();
     } else {
       result->Error("exit_dispatch", "Windows could not queue application shutdown");

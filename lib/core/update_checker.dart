@@ -4,10 +4,21 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 
 const nirangRepositoryUrl = 'https://github.com/bardia-us/niraN';
+const nirangLatestReleaseUrl = '$nirangRepositoryUrl/releases/latest';
 const nirangLatestReleaseApi =
     'https://api.github.com/repos/bardia-us/niraN/releases/latest';
 const nirangReleaseByTagApi =
     'https://api.github.com/repos/bardia-us/niraN/releases/tags/';
+
+bool isOfficialWindowsProjectUrl(Uri url) =>
+    url.toString() == nirangRepositoryUrl || isOfficialWindowsReleaseUrl(url);
+
+bool isOfficialWindowsReleaseUrl(Uri url) =>
+    url.scheme == 'https' &&
+    url.host == 'github.com' &&
+    url.userInfo.isEmpty &&
+    url.port == 443 &&
+    url.path.startsWith('/bardia-us/niraN/releases/');
 
 class SemanticVersion implements Comparable<SemanticVersion> {
   const SemanticVersion(this.major, this.minor, this.patch, [this.build = 0]);
@@ -132,10 +143,8 @@ class GitHubUpdateChecker {
 
   Future<BilingualReleaseNotes> releaseNotes(String version) async {
     final releaseVersion = SemanticVersion.parse(version).releaseVersion;
-    if (const {'0.4.0', '0.4.1'}.contains(releaseVersion)) {
-      return parseBilingualReleaseNotes(
-        await rootBundle.loadString('assets/release_notes/$releaseVersion.md'),
-      );
+    if (const {'0.4.0', '0.4.1', '0.4.2'}.contains(releaseVersion)) {
+      return loadBundledReleaseNotes(version);
     }
     final tag = 'v$releaseVersion';
     final payload = await _fetch(
@@ -170,6 +179,13 @@ class GitHubUpdateChecker {
       client.close(force: true);
     }
   }
+}
+
+Future<BilingualReleaseNotes> loadBundledReleaseNotes(String version) async {
+  final release = SemanticVersion.parse(version).releaseVersion;
+  return parseBilingualReleaseNotes(
+    await rootBundle.loadString('assets/release_notes/$release.md'),
+  );
 }
 
 class BilingualReleaseNotes {
@@ -249,10 +265,7 @@ ReleaseCheckResult parseGitHubRelease(
     latestBuild,
   );
   final releaseUrl = Uri.tryParse('${payload['html_url'] ?? ''}');
-  if (releaseUrl == null ||
-      releaseUrl.scheme != 'https' ||
-      releaseUrl.host != 'github.com' ||
-      !releaseUrl.path.startsWith('/bardia-us/niraN/releases/')) {
+  if (releaseUrl == null || !isOfficialWindowsReleaseUrl(releaseUrl)) {
     throw const FormatException('Invalid release URL');
   }
   ReleaseAsset? portableAsset;

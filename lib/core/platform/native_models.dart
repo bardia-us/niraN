@@ -179,6 +179,8 @@ class ConnectionInfo {
     this.serverId,
     this.serverName,
     this.publicIp,
+    this.aetherEndpoint,
+    this.aetherInnerEndpoint,
     this.publicCountry,
     this.publicCity,
     this.publicIpChecked = false,
@@ -190,6 +192,8 @@ class ConnectionInfo {
     serverId: map['serverId']?.toString(),
     serverName: map['serverName']?.toString(),
     publicIp: map['publicIp']?.toString(),
+    aetherEndpoint: map['aetherEndpoint']?.toString(),
+    aetherInnerEndpoint: map['aetherInnerEndpoint']?.toString(),
     publicCountry: map['publicCountry']?.toString(),
     publicCity: map['publicCity']?.toString(),
     publicIpChecked: map['publicIpChecked'] == true,
@@ -200,6 +204,8 @@ class ConnectionInfo {
   final String? serverId;
   final String? serverName;
   final String? publicIp;
+  final String? aetherEndpoint;
+  final String? aetherInnerEndpoint;
   final String? publicCountry;
   final String? publicCity;
   final bool publicIpChecked;

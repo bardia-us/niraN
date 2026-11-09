@@ -23,6 +23,7 @@ class FlutterWindow : public Win32Window {
   // Present only after saved native bounds are applied, before requesting paint.
   void PresentStartup();
   bool RestartRequested() const { return restart_requested_; }
+  bool RestartAsAdministrator() const { return restart_as_administrator_; }
 
  protected:
   // Win32Window:
@@ -46,6 +47,7 @@ class FlutterWindow : public Win32Window {
   bool tray_added_ = false;
   bool exit_requested_ = false;
   bool restart_requested_ = false;
+  bool restart_as_administrator_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

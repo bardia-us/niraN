@@ -11,6 +11,7 @@ final class WindowsSingBoxTunConfigBuilder {
     required List<String> iranCidrs,
     required List<String> protectedProcessPaths,
     String? proxyServerHost,
+    List<InternetAddress> proxyServerAddresses = const [],
   }) {
     if (xraySocksPort < 1024 || xraySocksPort > 65535) {
       throw const FormatException('Xray SOCKS port is invalid');
@@ -29,6 +30,16 @@ final class WindowsSingBoxTunConfigBuilder {
       throw const FormatException('Iran CIDR assets are unavailable');
     }
 
+    final literal = InternetAddress.tryParse(proxyServerHost ?? '');
+    final exclusions = {
+      for (final address in [
+        ...proxyServerAddresses,
+        if (literal != null) literal,
+      ])
+        if (!address.isLoopback &&
+            (ipv6 || address.type == InternetAddressType.IPv4))
+          '${address.address}/${address.type == InternetAddressType.IPv4 ? 32 : 128}',
+    };
     final config = <String, Object?>{
       'log': _log(settings),
       'dns': buildDns(settings, routingMode, proxyServerHost),
@@ -40,6 +51,8 @@ final class WindowsSingBoxTunConfigBuilder {
           'address': addresses,
           'mtu': _integer(settings, 'vpnMtu', 1500),
           'auto_route': true,
+          if (exclusions.isNotEmpty)
+            'route_exclude_address': exclusions.toList(),
           'strict_route': true,
           'stack': 'system',
           'dns_mode': 'hijack',

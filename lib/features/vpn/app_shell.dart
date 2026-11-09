@@ -51,7 +51,6 @@ class _AppShellState extends ConsumerState<AppShell>
   bool _reminderQueued = false;
   bool _successfulPingSinceConnect = false;
   bool _startupUpdateQueued = false;
-  bool _whatsNewQueued = false;
   late UpdateDownloadStatus _lastUpdateStatus;
   bool _installPromptQueued = false;
   bool _homeFrameReported = false;
@@ -186,7 +185,8 @@ class _AppShellState extends ConsumerState<AppShell>
         }
         if (!app.connection.isConnected) {
           _successfulPingSinceConnect = false;
-        } else {
+        } else if (!_successfulPingSinceConnect &&
+            !identical(previousApp?.servers, app.servers)) {
           final previousServers = {
             for (final server in previousApp?.servers ?? const <ServerInfo>[])
               server.id: server,
@@ -248,10 +248,8 @@ class _AppShellState extends ConsumerState<AppShell>
     if (!_startupUpdateQueued) {
       _startupUpdateQueued = true;
       final version = ref.read(appControllerProvider).value?.appVersion ?? '';
-      final language =
-          ref.read(appControllerProvider).value?.settings.language ?? 'en';
       WidgetsBinding.instance.addPostFrameCallback(
-        (_) => _checkStartupUpdate(version, language),
+        (_) => _checkStartupUpdate(version),
       );
     }
 
@@ -345,11 +343,6 @@ class _AppShellState extends ConsumerState<AppShell>
       ),
     ];
     final controller = ref.read(appControllerProvider.notifier);
-    final connection = ref.watch(
-      appControllerProvider.select(
-        (value) => value.asData?.value.connection ?? const ConnectionInfo(),
-      ),
-    );
     return GlassSnapshotSource(
       boundaryKey: _glassBoundaryKey,
       child: GlassSnapshotBoundary(
@@ -357,7 +350,14 @@ class _AppShellState extends ConsumerState<AppShell>
         child: CallbackShortcuts(
           bindings: {
             const SingleActivator(LogicalKeyboardKey.keyR, control: true): () {
-              if (connection.isConnected && !connection.isBusy) {
+              final connection = ref
+                  .read(appControllerProvider)
+                  .asData
+                  ?.value
+                  .connection;
+              if (connection != null &&
+                  connection.isConnected &&
+                  !connection.isBusy) {
                 unawaited(controller.restartService());
               }
             },
@@ -531,23 +531,15 @@ class _AppShellState extends ConsumerState<AppShell>
     );
   }
 
-  Future<void> _checkStartupUpdate(
-    String currentVersion,
-    String language,
-  ) async {
+  Future<void> _checkStartupUpdate(String currentVersion) async {
     if (!mounted || currentVersion.isEmpty) return;
     await NirangNative.startupUiReadiness.ready;
     if (!mounted) return;
-    await WindowsUpdateManager.instance.initialize(currentVersion);
-    // Release notes are an installed-version lifecycle concern, not a GitHub
-    // update-check side effect. Resolve them first so an optional update
-    // prompt, a slow network request, or a missing latest release can never
-    // suppress What's New after a real upgrade.
-    if (!_whatsNewQueued) {
-      _whatsNewQueued = true;
-      await _showWhatsNewIfNeeded(currentVersion, language);
-    }
+    await _showWhatsNewIfNeeded(currentVersion);
+    if (!mounted) return;
     try {
+      await WindowsUpdateManager.instance.initialize(currentVersion);
+      if (!mounted) return;
       final release = await (_startupUpdateOperation ??=
           const GitHubUpdateChecker()
               .check(currentVersion)
@@ -583,7 +575,7 @@ class _AppShellState extends ConsumerState<AppShell>
             if (!downloaded)
               TextButton(
                 onPressed: () => Navigator.pop(dialogContext, 'browser'),
-                child: const Text('Browser'),
+                child: Text(dialogContext.s('viewRelease')),
               ),
             FilledButton(
               onPressed: downloaded
@@ -591,7 +583,9 @@ class _AppShellState extends ConsumerState<AppShell>
                   : updateAsset?.sha256 == null
                   ? null
                   : () => Navigator.pop(dialogContext, 'inside'),
-              child: Text(downloaded ? context.s('installUpdate') : 'Download'),
+              child: Text(
+                dialogContext.s(downloaded ? 'installUpdate' : 'downloadInApp'),
+              ),
             ),
           ],
         ),
@@ -614,31 +608,24 @@ class _AppShellState extends ConsumerState<AppShell>
       } else if (action == 'browser') {
         await ref
             .read(appControllerProvider.notifier)
-            .openExternalUrl(updateAsset?.url ?? release.releaseUrl);
+            .openExternalUrl(release.releaseUrl);
       }
     } on Object {
       // Startup must remain usable when GitHub is unavailable.
     }
   }
 
-  Future<void> _showWhatsNewIfNeeded(
-    String currentVersion,
-    String language,
-  ) async {
-    final releaseState = WindowsReleaseState();
-    if (!await releaseState.shouldShowWhatsNew(currentVersion) || !mounted) {
-      return;
-    }
+  Future<void> _showWhatsNewIfNeeded(String currentVersion) async {
     try {
-      final notes = await const GitHubUpdateChecker().releaseNotes(
-        currentVersion,
-      );
+      final notes = await loadBundledReleaseNotes(currentVersion);
       if (!mounted) return;
+      final language = Localizations.localeOf(context).languageCode;
       final body = notes.forLanguage(language);
       if (body.trim().isEmpty) return;
+      final claimed = await WindowsReleaseState().claimWhatsNew(currentVersion);
+      if (!mounted || !claimed) return;
       await showNirangDialog<void>(
         context: context,
-        barrierDismissible: false,
         builder: (dialogContext) => NirangAlertDialog(
           icon: const Icon(Icons.auto_awesome_rounded),
           title: Text(language == 'fa' ? 'چه چیزهایی جدید است؟' : "What's New"),
@@ -646,15 +633,15 @@ class _AppShellState extends ConsumerState<AppShell>
           actions: [
             FilledButton(
               onPressed: () => Navigator.pop(dialogContext),
-              child: Text(language == 'fa' ? 'باشه' : 'Got it'),
+              child: Text(
+                MaterialLocalizations.of(dialogContext).closeButtonLabel,
+              ),
             ),
           ],
         ),
       );
-      await releaseState.markSeen(currentVersion);
     } on Object {
-      // Missing release notes must not block the upgraded app. Keep the state
-      // unseen so a later launch can retry after connectivity is restored.
+      // Missing notes or a failed claim must not block startup.
     }
   }
 

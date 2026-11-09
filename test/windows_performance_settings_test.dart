@@ -22,7 +22,8 @@ class _Controller extends AppController {
   }
 
   @override
-  Future<void> restartApplication() async => restarts++;
+  Future<void> restartApplication({bool asAdministrator = false}) async =>
+      restarts++;
 }
 
 Future<void> _open(WidgetTester tester, _Controller controller) async {

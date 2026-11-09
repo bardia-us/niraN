@@ -9,6 +9,8 @@ import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import 'core/localization/app_strings.dart';
 import 'core/diagnostics.dart';
+import 'core/ui_lag_capture.dart';
+import 'features/feedback/feedback_screen.dart';
 import 'core/startup_trace.dart';
 import 'core/render_mode.dart';
 import 'dart:io';
@@ -179,10 +181,14 @@ class NirangApp extends ConsumerWidget {
                   : Brightness.dark,
               systemNavigationBarContrastEnforced: false,
             ),
-            child: child ?? const SizedBox.shrink(),
+            child: UiLagCaptureOverlay(
+              onOpenReport: openFeedback,
+              child: child ?? const SizedBox.shrink(),
+            ),
           ),
         );
       },
+      routes: {feedbackRoute: (_) => const FeedbackScreen()},
       home: const AppShell(),
     );
   }

@@ -21,6 +21,26 @@ void main() {
     'xrayLogLevel': 'warning',
   };
 
+  test('TUN excludes only the proxy endpoint host routes', () {
+    final raw = builder.build(
+      settings: settings(),
+      xraySocksPort: 10808,
+      iranCidrs: const [],
+      protectedProcessPaths: const [],
+      proxyServerHost: '192.0.2.10',
+      proxyServerAddresses: [
+        InternetAddress('192.0.2.10'),
+        InternetAddress('2001:db8::10'),
+        InternetAddress.loopbackIPv4,
+      ],
+    );
+    final inbound = (jsonDecode(raw)['inbounds'] as List).single as Map;
+    expect(inbound['route_exclude_address'], [
+      '192.0.2.10/32',
+      '2001:db8::10/128',
+    ]);
+  });
+
   test('builds an isolated sing-box 1.14 TUN frontend config', () {
     final raw = builder.build(
       settings: settings(),
@@ -122,6 +142,7 @@ void main() {
         builder.build(
           settings: settings(),
           xraySocksPort: 10808,
+          proxyServerHost: "192.0.2.10",
           iranCidrs: const ['2.144.0.0/14'],
           protectedProcessPaths: const [r'C:\niraN\xray\xray.exe'],
         ),

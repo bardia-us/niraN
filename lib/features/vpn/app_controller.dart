@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/platform/native_models.dart';
 import '../../core/platform/nirang_native.dart';
+import '../../core/platform/platform_backend.dart';
 import '../../core/registration/device_registration.dart';
 import '../../core/desktop_feedback.dart';
 import '../../core/startup_trace.dart';
@@ -19,10 +20,13 @@ final performanceModeProvider = Provider<bool>((ref) => false);
 class AppController extends AsyncNotifier<AppSnapshot> {
   AppController({
     Future<List<dynamic>> Function(String id)? selectServerOperation,
+    Future<void> Function()? disconnectOperation,
   }) : _selectServerOperation =
-           selectServerOperation ?? NirangNative.selectServer;
+           selectServerOperation ?? NirangNative.selectServer,
+       _disconnectOperation = disconnectOperation ?? NirangNative.disconnect;
 
   final Future<List<dynamic>> Function(String id) _selectServerOperation;
+  final Future<void> Function() _disconnectOperation;
   StreamSubscription<Map<dynamic, dynamic>>? _events;
   Future<void>? _logsRefresh;
   Future<void>? _subscriptionRefresh;
@@ -125,6 +129,9 @@ class AppController extends AsyncNotifier<AppSnapshot> {
       }
       final servers = await _selectServerOperation(id);
       _set((value) => value.copyWith(servers: _servers(servers)));
+    } on SavedSelectionConnectionFailure catch (failure, stack) {
+      _set((value) => value.copyWith(servers: _servers(failure.servers)));
+      Error.throwWithStackTrace(failure.cause, stack);
     } catch (_) {
       _set((value) => value.copyWith(servers: previous));
       rethrow;
@@ -188,7 +195,7 @@ class AppController extends AsyncNotifier<AppSnapshot> {
     () => NirangNative.connect(_current?.selectedServer?.id),
   );
   Future<void> disconnect() =>
-      _runExclusiveAction('connection', NirangNative.disconnect);
+      _runExclusiveAction('disconnect', _disconnectOperation);
   Future<void> restartService() =>
       _runExclusiveAction('connection', NirangNative.restartService);
 

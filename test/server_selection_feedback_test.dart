@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:niran/core/platform/native_models.dart';
+import 'package:niran/core/platform/platform_backend.dart';
 import 'package:niran/features/vpn/app_controller.dart';
 
 void main() {
@@ -139,6 +140,27 @@ void main() {
     expect(delivered, hasLength(1));
   });
 
+  testWidgets('saved selection remains selected when startup fails', (
+    tester,
+  ) async {
+    final selection = Completer<List<dynamic>>();
+    final container = await _fixture(selection);
+    final request = container
+        .read(appControllerProvider.notifier)
+        .selectServer('fr');
+    final cause = PlatformException(code: 'port_in_use');
+    final failure = expectLater(request, throwsA(same(cause)));
+    selection.completeError(
+      SavedSelectionConnectionFailure(_selectedServers('fr'), cause),
+    );
+    await failure;
+    await tester.pump();
+    expect(
+      container.read(appControllerProvider).requireValue.selectedServer?.id,
+      'fr',
+    );
+  });
+
   testWidgets('slow optional audio never blocks server switching', (
     tester,
   ) async {
@@ -159,6 +181,32 @@ void main() {
     await request;
     feedbackGate!.complete(true);
     await tester.pump();
+  });
+
+  testWidgets('disconnect interrupts a pending switch instead of joining it', (
+    tester,
+  ) async {
+    final selection = Completer<List<dynamic>>();
+    var stops = 0;
+    final container = await _fixture(
+      selection,
+      disconnectOperation: () async {
+        stops++;
+      },
+    );
+    final controller = container.read(appControllerProvider.notifier);
+    final pending = controller.selectServer('fr');
+    await tester.pump();
+    try {
+      // Cancellation must not share the still-pending connection Future.
+      unawaited(controller.disconnect());
+      await tester.pump();
+      expect(stops, 1);
+      expect(selection.isCompleted, false);
+    } finally {
+      selection.complete(_selectedServers('fr'));
+      await pending;
+    }
   });
 
   testWidgets('an unknown server does not emit a selection cue', (
@@ -189,11 +237,13 @@ Future<ProviderContainer> _fixture(
   bool soundEffects = true,
   String soundStyle = 'notification',
   List<String>? requestedIds,
+  Future<void> Function()? disconnectOperation,
 }) async {
   final container = ProviderContainer(
     overrides: [
       appControllerProvider.overrideWith(
         () => _SnapshotController(
+          disconnectOperation: disconnectOperation,
           selectServerOperation: (id) {
             requestedIds?.add(id);
             return selection.future;
@@ -217,6 +267,7 @@ Future<ProviderContainer> _fixture(
 class _SnapshotController extends AppController {
   _SnapshotController({
     required super.selectServerOperation,
+    super.disconnectOperation,
     required this.settings,
   });
 

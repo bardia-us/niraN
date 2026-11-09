@@ -61,6 +61,7 @@ class AppStrings {
       'showRecentLogs': 'Recent logs',
       'cancelHomeEdit': 'Cancel edit',
       'niranTraffic': 'niraN traffic',
+      'trafficUsageHelp': 'About measured traffic',
       'configToday': 'This config · Today',
       'configTrackedTotal': 'This config · Tracked',
       'allConfigsToday': 'All configs · Today',
@@ -125,6 +126,14 @@ class AppStrings {
       'retryCore': 'Retry Core',
       'ping': 'Ping',
       'subscriptionUsage': 'Subscription usage',
+      'subscriptionUsageHelp': 'About the subscription allowance',
+      'subscriptionUsageScope':
+          'This allowance is for dedicated subscription configs.',
+      'subscriptionAllowance': 'Your allowance is {amount}.',
+      'subscriptionPlanAllowance':
+          'Your subscription plan defines the allowance.',
+      'subscriptionUsageRenewal':
+          'It renews automatically every day at 00:00 (midnight).',
       'refresh': 'Update now',
       'updateSubscription': 'Update Subscription',
       'notConfigured': 'Subscription endpoint is not configured.',
@@ -143,6 +152,8 @@ class AppStrings {
       'serverInformation': 'Server information',
       'serverActions': 'Server actions',
       'timeout': 'Timeout',
+      'latencyEof': 'EOF',
+      'latencyTls': 'TLS error',
       'failed': 'Failed',
       'testing': 'Testing…',
       'neverTested': 'Not tested',
@@ -232,6 +243,9 @@ class AppStrings {
       'tunIndependentSummary':
           'Enable Windows TUN independently from the System Proxy setting.',
       'clearSystemProxy': 'Clear System Proxy',
+      'externalSystemProxyHint':
+          'niraN system proxy is off. Windows may be using another proxy.',
+      'restartAsAdministrator': 'Restart as administrator',
       'clearSystemProxySummary':
           'Disable a stuck Windows proxy and clear niraN recovery data.',
       'systemProxyEnabledToast': 'System Proxy enabled',
@@ -322,6 +336,11 @@ class AppStrings {
       'checkForUpdates': 'Check for updates',
       'newVersionAvailable': 'New version available',
       'viewRelease': 'View release',
+      'githubProjectSummary': 'Source code and published releases',
+      'downloadHelp': 'Download help',
+      'downloadHelpBody':
+          'Open the official release in your browser and expand Assets. Choose Setup (.exe) to update an installed copy or Portable (.zip) if you run niraN from a folder. If GitHub does not open, try another connection or an already connected VPN.',
+      'downloadInApp': 'Download in niraN',
       'upToDate': "You're up to date.",
       'updateCheckFailed':
           'Could not reach GitHub. Check your connection and try again.',
@@ -369,7 +388,7 @@ class AppStrings {
       'operationFailed': 'Operation failed',
       'administratorRequiredTitle': 'Administrator permission required',
       'administratorRequiredMessage':
-          'TUN mode requires administrator permission. Please close niraN and run it again using "Run as administrator".',
+          'TUN mode requires administrator permission. Restart niraN and approve the Windows prompt to use TUN.',
       'subscriptionUsageUnknown': 'Usage information unavailable',
       'serverCount': 'server(s)',
       'ipProvider': 'Current connection info test URL',
@@ -459,6 +478,7 @@ class AppStrings {
       'showRecentLogs': 'گزارش‌های اخیر',
       'cancelHomeEdit': 'لغو ادیت',
       'niranTraffic': 'مصرف niraN',
+      'trafficUsageHelp': 'راهنمای مصرف ثبت‌شده',
       'configToday': 'این کانفیگ · امروز',
       'configTrackedTotal': 'این کانفیگ · ثبت‌شده',
       'allConfigsToday': 'همه کانفیگ‌ها · امروز',
@@ -521,6 +541,13 @@ class AppStrings {
       'retryCore': 'تلاش دوباره Core',
       'ping': 'پینگ',
       'subscriptionUsage': 'مصرف اشتراک',
+      'subscriptionUsageHelp': 'راهنمای سهمیهٔ اشتراک',
+      'subscriptionUsageScope': 'این سهمیه برای کانفیگ‌های اختصاصی اشتراک است.',
+      'subscriptionAllowance': 'سهمیهٔ شما {amount} است.',
+      'subscriptionPlanAllowance':
+          'پلن اشتراک مقدار سهمیهٔ شما را مشخص می‌کند.',
+      'subscriptionUsageRenewal':
+          'سهمیه هر روز ساعت ۰۰:۰۰ (۱۲ شب) خودکار شارژ می‌شود.',
       'refresh': 'به‌روزرسانی اکنون',
       'updateSubscription': 'به‌روزرسانی اشتراک',
       'notConfigured': 'آدرس داخلی اشتراک تنظیم نشده است.',
@@ -539,6 +566,8 @@ class AppStrings {
       'serverInformation': 'اطلاعات سرور',
       'serverActions': 'عملیات سرور',
       'timeout': 'پایان زمان',
+      'latencyEof': 'EOF',
+      'latencyTls': 'خطای TLS',
       'failed': 'ناموفق',
       'testing': 'در حال تست…',
       'neverTested': 'تست نشده',
@@ -628,6 +657,9 @@ class AppStrings {
       'tunIndependentSummary':
           'فعال‌سازی TUN ویندوز مستقل از وضعیت پروکسی سیستم.',
       'clearSystemProxy': 'پاک‌کردن پروکسی سیستم',
+      'externalSystemProxyHint':
+          'پروکسی نیرا خاموش است. ویندوز ممکن است از پروکسی دیگری استفاده کند.',
+      'restartAsAdministrator': 'اجرای دوباره با دسترسی ادمین',
       'clearSystemProxySummary':
           'غیرفعال‌کردن پروکسی گیرکرده Windows و پاک‌کردن داده بازیابی niraN.',
       'systemProxyEnabledToast': 'پروکسی سیستم فعال شد',
@@ -710,7 +742,12 @@ class AppStrings {
       'currentVersion': 'نسخه فعلی',
       'checkForUpdates': 'بررسی به‌روزرسانی',
       'newVersionAvailable': 'نسخه جدید موجود است',
-      'viewRelease': 'مشاهده انتشار',
+      'viewRelease': 'مشاهدهٔ صفحهٔ انتشار',
+      'githubProjectSummary': 'سورس برنامه و نسخه‌های منتشرشده',
+      'downloadHelp': 'راهنمای دانلود',
+      'downloadHelpBody':
+          'صفحهٔ رسمی انتشار را در مرورگر باز کنید و بخش Assets را باز کنید. برای به‌روزرسانی نسخهٔ نصب‌شده Setup (.exe) و برای نسخهٔ قابل‌حمل Portable (.zip) را بگیرید. اگر GitHub باز نشد، از اتصال دیگری یا VPN فعالی که همین حالا وصل است استفاده کنید.',
+      'downloadInApp': 'دانلود در niraN',
       'upToDate': 'برنامه به‌روز است.',
       'updateCheckFailed':
           'ارتباط با GitHub ممکن نشد. اتصال اینترنت را بررسی و دوباره تلاش کنید.',

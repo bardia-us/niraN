@@ -9,12 +9,14 @@ import '../../core/platform/platform_backend.dart';
 import '../../core/desktop_feedback.dart';
 import '../../core/registration/device_registration.dart';
 import '../../core/startup_trace.dart';
+import '../../core/update_checker.dart';
 import '../../features/vpn/home_layout.dart';
 import 'windows_native_host.dart';
 import 'windows_custom_profile.dart';
 import 'windows_custom_runtime_config.dart';
 import 'windows_custom_tun_config.dart';
 import 'windows_custom_preflight.dart';
+import 'aether/windows_aether_endpoint_memory.dart';
 import 'aether/windows_aether_options.dart';
 import 'aether/windows_aether_session.dart';
 
@@ -32,6 +34,7 @@ import 'windows_routing_policy.dart';
 import 'windows_traffic.dart';
 import 'windows_access_diagnostics.dart';
 import 'windows_network_diagnostics.dart';
+import 'windows_connection_diagnostics.dart';
 
 part 'windows_multicore_backend.dart';
 
@@ -40,14 +43,87 @@ final class WindowsPlatformBackend
         NiranPlatformBackend,
         NiranRestartableBackend,
         NiranAetherBackend,
+        NiranAetherSuggestionBackend,
         NiranAetherDraftBackend {
+  final _connectionDiagnostics = WindowsConnectionDiagnostics();
+
+  Future<Map<String, Object?>> diagnoseConnection({String? requestId}) {
+    final epoch = _connectionEpoch;
+    final state = _connection['state']?.toString() ?? 'disconnected';
+    final transitioning = _transitioning || _connectionRequestPending;
+    final tun = _tunEnabled;
+    final core = _activeCore;
+    final aether = _aetherSession;
+    final expectCore = _expectXray;
+    final expectTun = _expectTunFrontend;
+    final tunMayExist = _tunFrontendMayExist;
+    final proxyPort = _localHttpPort;
+    return _connectionDiagnostics.check(
+      requestId: requestId,
+      state: transitioning ? 'busy' : state,
+      canCheckDirect:
+          !tunMayExist && (!tun || (!transitioning && state == 'disconnected')),
+      checkTunRoute: tun && !transitioning && state == 'connected',
+      httpProxyPort: proxyPort,
+      readCore: () async {
+        if (!expectCore || (aether != null && aether.socksPort == null)) {
+          return false;
+        }
+        final statuses = await Future.wait([
+          if (core == WindowsProxyCore.singBox)
+            _host.getSingBoxStatus()
+          else
+            _host.getXrayStatus(),
+          if (expectTun) _host.getTunFrontendStatus(),
+        ]);
+        if (statuses.any((status) => status['running'] == false)) return false;
+        return statuses.every((status) => status['running'] == true)
+            ? true
+            : null;
+      },
+      isCurrent: () =>
+          epoch == _connectionEpoch &&
+          state == _connection['state'] &&
+          transitioning == (_transitioning || _connectionRequestPending) &&
+          tun == _tunEnabled &&
+          expectCore == _expectXray &&
+          expectTun == _expectTunFrontend &&
+          tunMayExist == _tunFrontendMayExist &&
+          proxyPort == _localHttpPort,
+    );
+  }
+
+  void cancelConnectionDiagnosis({String? requestId}) =>
+      _connectionDiagnostics.cancel(requestId: requestId);
+
   final Set<String> _localAetherIds = {};
+  late final _aetherEndpointMemory = WindowsAetherEndpointMemory(
+    file: File('${_dataDirectory.path}/aether-endpoint-history.json'),
+    protect: _host.protectData,
+    unprotect: _host.unprotectData,
+    recover: _recoverAtomicFile,
+    write: _writeJson,
+  );
+
+  @override
+  Future<Map<dynamic, dynamic>> getAetherEndpointSuggestion(
+    Map<String, Object?> values,
+  ) async {
+    final options = WindowsAetherOptions.fromJson(values);
+    final network = await _readAetherNetwork();
+    if (network == null) return {'available': false};
+    return _aetherEndpointMemory.suggest(options, network.kind);
+  }
+
   bool _localAetherLoadFailure = false;
+  int _localAetherPresetRevision = 2;
   WindowsAetherSession? _aetherSession;
   WindowsAetherSession? _aetherPreparation;
   List<String>? _customTrafficInputs;
   int _connectionEpoch = 0;
   bool _validatingCustomCore = false;
+  bool _connectionRequestPending = false;
+  Future<void>? _disconnectRequest;
   final Future<void> Function(WindowsServerRecord)? _customCorePreflight;
   WindowsAetherSession? _customProbeSession;
 
@@ -166,11 +242,11 @@ final class WindowsPlatformBackend
   static const _publicIpTimeout = Duration(seconds: 12);
   static const _connectTimeout = Duration(seconds: 8);
   static const _settingsSchemaVersion = 2;
-  // Keep an internal kill switch for support builds while using the validated
-  // sing-box frontend by default for Windows TUN.
+  // Use native Xray TUN for standard Xray profiles by default.
+  // Keep the frontend override for support builds.
   static const _defaultSingBoxTunFrontendEnabled = bool.fromEnvironment(
     'NIRAN_SINGBOX_TUN',
-    defaultValue: true,
+    defaultValue: false,
   );
 
   final WindowsNativeHostApi _host;
@@ -248,6 +324,19 @@ final class WindowsPlatformBackend
   Future<void> _subscriptionCacheWrites = Future<void>.value();
   final Map<String, Future<void>> _jsonWrites = {};
   Future<void> _serverMutations = Future<void>.value();
+
+  Future<T> _withConnectionMutation<T>(Future<T> Function() operation) {
+    // Reject at admission, not after a queued transition has already finished.
+    if (_transitioning ||
+        _connectionRequestPending ||
+        _disconnectRequest != null) {
+      return Future<T>.error(_platformError('busy', 'Connection is busy'));
+    }
+    _connectionRequestPending = true;
+    return _withServerMutation(operation).whenComplete(() {
+      _connectionRequestPending = false;
+    });
+  }
 
   Future<T> _withServerMutation<T>(Future<T> Function() operation) {
     final request = _serverMutations.then((_) => operation());
@@ -529,7 +618,7 @@ final class WindowsPlatformBackend
 
   @override
   Future<List<dynamic>> selectServer(String id) =>
-      _withServerMutation(() => _selectServer(id));
+      _withConnectionMutation(() => _selectServer(id));
 
   Future<List<dynamic>> _selectServer(String id) async {
     if (_transitioning) {
@@ -544,11 +633,16 @@ final class WindowsPlatformBackend
     if (switching) _preflightCoreProfile(server, _settings);
     final previousSelection = _selectedId;
     _selectedId = id;
+    try {
+      await _persistState();
+    } on Object {
+      _selectedId = previousSelection;
+      rethrow;
+    }
     _emitTraffic();
     final optimistic = _safeServers();
     _emit('servers', optimistic);
     _log('info', switching ? 'Server switch requested' : 'Server selected');
-    await _persistState();
     if (switching) {
       try {
         await _restartWith(server, switching: true);
@@ -565,7 +659,14 @@ final class WindowsPlatformBackend
         rethrow;
       }
     } else if (_connection['state'] != 'connected') {
-      await _startConnection(server);
+      try {
+        await _startConnection(server);
+      } on Object catch (error, stack) {
+        Error.throwWithStackTrace(
+          SavedSelectionConnectionFailure(_safeServers(), error),
+          stack,
+        );
+      }
     }
     final servers = _safeServers();
     _emit('servers', servers);
@@ -597,7 +698,25 @@ final class WindowsPlatformBackend
     }
     final byId = {for (final server in _servers) server.id: server};
     final hidden = _servers.where((server) => _hiddenIds.contains(server.id));
-    _servers = [for (final id in ids) byId[id]!, ...hidden];
+    final previous = _servers;
+    final reordered = [for (final id in ids) byId[id]!, ...hidden];
+    final previousLocal = previous
+        .where((s) => _localAetherIds.contains(s.id))
+        .toList();
+    final reorderedLocal = reordered
+        .where((s) => _localAetherIds.contains(s.id))
+        .toList();
+    _servers = reordered;
+    if (!Iterable.generate(
+      previousLocal.length,
+    ).every((index) => previousLocal[index].id == reorderedLocal[index].id)) {
+      try {
+        await _persistLocalAether();
+      } catch (_) {
+        _servers = previous;
+        rethrow;
+      }
+    }
     _manualOrderIds = List<String>.of(ids);
     await Future.wait([_persistState(), _persistSubscriptionCache()]);
     final safe = _safeServers();
@@ -748,7 +867,8 @@ final class WindowsPlatformBackend
   }
 
   @override
-  Future<void> connect(String? id) => _withServerMutation(() => _connect(id));
+  Future<void> connect(String? id) =>
+      _withConnectionMutation(() => _connect(id));
 
   Future<void> _connect(String? id) async {
     if (_transitioning || _connection['state'] == 'connected') {
@@ -786,6 +906,9 @@ final class WindowsPlatformBackend
         throw _platformError('cancelled', 'Connection cancelled');
       }
       await _startTraffic(server);
+      if (epoch != _connectionEpoch) {
+        throw _platformError('cancelled', 'Connection cancelled');
+      }
       _setConnection('connected', server);
       _log('info', 'Connection timing: ready ${timing.elapsedMilliseconds}ms');
       _log(
@@ -854,6 +977,13 @@ final class WindowsPlatformBackend
       await _startCustomPipeline(server, timing);
       return;
     }
+    final epoch = _connectionEpoch;
+    void checkCancelled() {
+      if (epoch != _connectionEpoch) {
+        throw _platformError('cancelled', 'Connection cancelled');
+      }
+    }
+
     _customTrafficInputs = null;
     _activeCore = WindowsCoreSelection.forProtocol(_settings, server.protocol);
     if (_activeCore == WindowsProxyCore.singBox) {
@@ -934,7 +1064,27 @@ final class WindowsPlatformBackend
     await _xrayConfigFile.parent.create(recursive: true);
     await _xrayConfigFile.writeAsString(config, flush: true);
     if (_usesSingBoxTun) {
+      var endpointAddresses = <InternetAddress>[];
+      if (InternetAddress.tryParse(server.address) == null) {
+        try {
+          endpointAddresses = await InternetAddress.lookup(
+            server.address,
+          ).timeout(const Duration(seconds: 2));
+        } on SocketException {
+          _log(
+            'warning',
+            'Could not resolve the proxy endpoint before TUN startup',
+          );
+        } on TimeoutException {
+          _log(
+            'warning',
+            'Proxy endpoint resolution timed out before TUN startup',
+          );
+        }
+      }
+      checkCancelled();
       final tunConfig = _tunConfigBuilder.build(
+        proxyServerAddresses: endpointAddresses,
         settings: _settings,
         xraySocksPort: _localSocksPort,
         iranCidrs: cidrs,
@@ -945,6 +1095,7 @@ final class WindowsPlatformBackend
       await _tunConfigFile.writeAsString(tunConfig, flush: true);
     }
 
+    checkCancelled();
     final coreLabel = _activeCore == WindowsProxyCore.singBox
         ? 'sing-box'
         : 'Xray';
@@ -959,6 +1110,7 @@ final class WindowsPlatformBackend
         tunMode: _tunEnabled && !_usesSingBoxTun,
       );
     }
+    checkCancelled();
     _expectXray = true;
     StartupTrace.mark(StartupPhase.coreStartFinished);
     _log(
@@ -993,6 +1145,15 @@ final class WindowsPlatformBackend
             '(total ${timing.elapsedMilliseconds}ms)',
       );
       await _deleteRuntimeConfig(_tunConfigFile);
+    } else if (_tunEnabled) {
+      final tunWait = Stopwatch()..start();
+      await _awaitTunReady(nativeXray: true, checkCancelled: checkCancelled);
+      checkCancelled();
+      _log(
+        'info',
+        'Connection timing: native Xray TUN ready ${tunWait.elapsedMilliseconds}ms '
+            '(total ${timing.elapsedMilliseconds}ms)',
+      );
     }
     if (_systemProxyEnabled) {
       await _host.enableSystemProxy(_localHttpPort);
@@ -1010,8 +1171,12 @@ final class WindowsPlatformBackend
   String _normalizedVersion(String value) =>
       value.trim().toLowerCase().replaceFirst(RegExp(r'^v'), '');
 
-  Future<void> _ensureCoreCompatibility() =>
-      _coreCheck ??= _checkCoreCompatibility();
+  Future<void> _ensureCoreCompatibility() => _coreCheck ??=
+      _checkCoreCompatibility().catchError((Object error, StackTrace stack) {
+        // Keep successful checks cached, but allow a retry after a failed probe.
+        _coreCheck = null;
+        Error.throwWithStackTrace(error, stack);
+      });
 
   Future<void> _checkCoreCompatibility() async {
     _coreVersion = await _host.getXrayVersion();
@@ -1051,20 +1216,40 @@ final class WindowsPlatformBackend
   }
 
   @override
-  Future<void> disconnect() async {
-    if (_transitioning && (_aetherSession != null || _validatingCustomCore)) {
-      _connectionEpoch++;
-      await _aetherSession?.stop();
-      await _stopCorePipeline();
-      _connection = _disconnectedConnection();
-      _emit('connectionState', _connection);
-      return;
-    }
+  Future<void> disconnect() {
+    final active = _disconnectRequest;
+    if (active != null) return active;
+    late final Future<void> request;
+    request = _disconnectOnce().whenComplete(() {
+      if (identical(_disconnectRequest, request)) _disconnectRequest = null;
+    });
+    _disconnectRequest = request;
+    return request;
+  }
+
+  Future<void> _disconnectOnce() async {
     if (_transitioning) {
-      throw _platformError(
-        'busy',
-        'A connection transition is already in progress',
-      );
+      // Bypass the server-mutation queue to interrupt the operation owning it.
+      _connectionEpoch++;
+      _setConnection('stopping', _activeServer);
+      _expectXray = false;
+      _expectTunFrontend = false;
+      _monitor?.cancel();
+      _publicIpClient?.close(force: true);
+      _publicIpClient = null;
+      try {
+        await _stopCorePipeline();
+        _connection = _disconnectedConnection();
+        _emit('connectionState', _connection);
+      } on Object catch (error) {
+        _setConnection(
+          'error',
+          _activeServer,
+          error: 'Disconnect cleanup failed: ${_safeError(error)}',
+        );
+        rethrow;
+      }
+      return;
     }
     _connectionEpoch++;
     _transitioning = true;
@@ -1162,12 +1347,18 @@ final class WindowsPlatformBackend
       _nextPingGeneration();
       _resetTestingPings();
       await _stopCorePipeline(preserveSystemProxyPreference: true);
+      if (epoch != _connectionEpoch) {
+        throw _platformError('cancelled', 'Connection cancelled');
+      }
       final timing = Stopwatch()..start();
       await _startCorePipeline(server, timing);
       if (epoch != _connectionEpoch) {
         throw _platformError('cancelled', 'Connection cancelled');
       }
       await _startTraffic(server);
+      if (epoch != _connectionEpoch) {
+        throw _platformError('cancelled', 'Connection cancelled');
+      }
       _setConnection('connected', server);
       _startMonitor();
       _log(
@@ -1262,7 +1453,11 @@ final class WindowsPlatformBackend
 
   Future<void> _pingAllOnce() async {
     final generation = _nextPingGeneration();
-    final candidates = _visibleServers;
+    final visible = _visibleServers;
+    final candidates = [
+      ...visible.where((s) => s.customProfile?.kind != 'aether'),
+      ...visible.where((s) => s.customProfile?.kind == 'aether'),
+    ];
     // One bounded isolated Core owns the listeners; request workers refill
     // independently instead of waiting for a whole group of slow probes.
     const batchSize = 256;
@@ -1316,14 +1511,16 @@ final class WindowsPlatformBackend
         final server = servers[index];
         final activeId = _connection['serverId']?.toString();
         final delay = server.id == activeId
-            ? await _measureRealDelay(_localHttpPort, trace: true)
+            ? server.customProfile?.kind == 'aether'
+                  ? await _measureActiveAetherDelay(server)
+                  : await _measureRealDelay(_localHttpPort, trace: true)
             : server.isCustom
             ? await _measureCustomLatency(server, generation)
             : await tcpPingServer(server.id);
         if (generation != _pingGeneration) return;
         server
           ..pingMs = delay > 0 ? delay : null
-          ..pingStatus = delay > 0 ? 'success' : 'timeout';
+          ..pingStatus = windowsDelayStatus(delay);
         _emitPing(server);
       },
       onTimeout: (index) {
@@ -1368,10 +1565,6 @@ final class WindowsPlatformBackend
     int generation,
   ) async {
     final custom = servers.where((s) => s.isCustom).toList();
-    for (final server in custom) {
-      if (generation != _pingGeneration) return;
-      await _runCustomLatency(server, generation);
-    }
     servers = servers.where((s) => !s.isCustom).toList();
     for (final core in WindowsProxyCore.values) {
       if (generation != _pingGeneration) return;
@@ -1401,6 +1594,10 @@ final class WindowsPlatformBackend
       if (compatible.isNotEmpty) {
         await _runRealDelayCoreBatch(compatible, generation, core);
       }
+    }
+    for (final server in custom) {
+      if (generation != _pingGeneration) return;
+      await _runCustomLatency(server, generation);
     }
   }
 
@@ -1474,7 +1671,7 @@ final class WindowsPlatformBackend
           if (!acceptResults || generation != _pingGeneration) return;
           servers[index]
             ..pingMs = delay > 0 ? delay : null
-            ..pingStatus = delay > 0 ? 'success' : 'timeout';
+            ..pingStatus = windowsDelayStatus(delay);
           _emitPing(servers[index]);
         },
         onTimeout: (index) {
@@ -1520,7 +1717,13 @@ final class WindowsPlatformBackend
     }
   }
 
-  Future<int> _measureRealDelay(int httpPort, {bool trace = false}) async {
+  Future<int> _measureRealDelay(
+    int httpPort, {
+    bool trace = false,
+    Duration? timeoutOverride,
+    bool exactSuccess = false,
+    Future<void>? cancelled,
+  }) async {
     final injected = _realDelayProbe;
     if (injected != null) return injected(httpPort);
     final target = Uri.tryParse('${_settings['realDelayUrl'] ?? ''}');
@@ -1532,7 +1735,9 @@ final class WindowsPlatformBackend
     return measureWindowsRealDelay(
       target: target,
       proxyPort: httpPort,
-      timeout: timeout,
+      timeout: timeoutOverride ?? timeout,
+      exactSuccess: exactSuccess,
+      cancelled: cancelled,
       trace: trace
           ? (phase, elapsedMs, detail) {
               _log('info', 'Latency timing: $phase ${elapsedMs}ms $detail');
@@ -1594,7 +1799,39 @@ final class WindowsPlatformBackend
   }
 
   Future<void> _pingConnectedServer(WindowsServerRecord server) async {
-    await _runExclusivePing(() => _pingConnectedServerOnce(server));
+    if (server.customProfile?.kind == 'aether') {
+      await _pingAetherWhenReady(server);
+    } else {
+      await _runExclusivePing(() => _pingConnectedServerOnce(server));
+    }
+  }
+
+  Future<void> _pingAetherWhenReady(WindowsServerRecord server) async {
+    final epoch = _connectionEpoch;
+    final generation = _pingGeneration;
+    bool isCurrent() =>
+        generation == _pingGeneration &&
+        _activePingOperation == null &&
+        _isActiveAetherPath(server, epoch);
+
+    try {
+      final delay = await measureWindowsAetherWhenReady(
+        probe: (timeout) => _measureActiveAetherDelay(server, timeout: timeout),
+        isCurrent: isCurrent,
+        cancelled: _pingCancellation.future,
+      );
+      if (!isCurrent()) return;
+      server
+        ..pingMs = delay > 0 ? delay : null
+        ..pingStatus = windowsDelayStatus(delay);
+      _emitPing(server);
+    } on Object {
+      if (!isCurrent()) return;
+      server
+        ..pingMs = null
+        ..pingStatus = 'timeout';
+      _emitPing(server);
+    }
   }
 
   Future<void> _pingConnectedServerOnce(WindowsServerRecord server) async {
@@ -1605,11 +1842,20 @@ final class WindowsPlatformBackend
       ..pingStatus = 'testing';
     _emitPing(server);
     try {
-      final delay = await _measureRealDelay(_localHttpPort, trace: true);
+      final cancelled = _pingCancellation.future;
+      Future<int> probe() =>
+          _measureRealDelay(_localHttpPort, trace: true, cancelled: cancelled);
+      final delay = _tunEnabled
+          ? await measureWindowsTunStartupDelay(
+              probe: probe,
+              isCurrent: () => generation == _pingGeneration,
+              cancelled: cancelled,
+            )
+          : await probe();
       if (generation != _pingGeneration) return;
       server
         ..pingMs = delay > 0 ? delay : null
-        ..pingStatus = delay > 0 ? 'success' : 'timeout';
+        ..pingStatus = windowsDelayStatus(delay);
       _emitPing(server);
     } on Object {
       if (generation != _pingGeneration) return;
@@ -2087,13 +2333,10 @@ final class WindowsPlatformBackend
   @override
   Future<void> openExternalUrl(String url) async {
     final value = Uri.tryParse(url);
-    if (value == null ||
-        value.scheme != 'https' ||
-        value.host.toLowerCase() != 'github.com' ||
-        !value.path.startsWith('/bardia-us/niraN/releases/')) {
+    if (value == null || !isOfficialWindowsProjectUrl(value)) {
       throw _platformError(
         'invalid_url',
-        'Only official niraN release links are allowed',
+        'Only official niraN project and release links are allowed',
       );
     }
     await _host.openExternalUrl(value.toString());
@@ -2106,14 +2349,16 @@ final class WindowsPlatformBackend
   }
 
   @override
-  Future<void> restartApplication() async {
+  Future<void> restartApplication({bool asAdministrator = false}) async {
     final host = _host;
     if (host is! WindowsRestartHostApi) {
       throw UnsupportedError('The Windows host cannot restart this build');
     }
     try {
       await _prepareToExit();
-      await (host as WindowsRestartHostApi).restartApplication();
+      await (host as WindowsRestartHostApi).restartApplication(
+        asAdministrator: asAdministrator,
+      );
     } catch (_) {
       // A failed restart leaves a live application. Restore its monitoring,
       // rather than leave a connected UI with permanently stopped counters.
@@ -2163,14 +2408,20 @@ final class WindowsPlatformBackend
   Future<void> _updatePublicIp(WindowsServerRecord server) async {
     final endpoint = Uri.tryParse('${_settings['ipCheckUrl']}');
     if (endpoint == null) return;
+    final epoch = _connectionEpoch;
     final timing = Stopwatch()..start();
     _publicIpClient?.close(force: true);
     final client = HttpClient()
       ..connectionTimeout = _publicIpTimeout
       ..findProxy = (_) => 'PROXY 127.0.0.1:$_localHttpPort';
     _publicIpClient = client;
+    bool isCurrent() =>
+        epoch == _connectionEpoch &&
+        identical(_publicIpClient, client) &&
+        _connection['serverId'] == server.id &&
+        _connection['state'] == 'connected';
     try {
-      for (var attempt = 0; attempt < 2; attempt++) {
+      for (var attempt = 0; attempt < 2 && isCurrent(); attempt++) {
         var stage = 'request_start';
         try {
           _log(
@@ -2190,20 +2441,33 @@ final class WindowsPlatformBackend
                 'status ${response.statusCode}',
           );
           if (response.statusCode < 200 || response.statusCode >= 300) {
-            await response.drain<void>();
+            await response.drain<void>().timeout(_publicIpTimeout);
             throw HttpException('IP endpoint returned ${response.statusCode}');
           }
           stage = 'response_body';
-          final payload = jsonDecode(
-            await utf8.decoder.bind(response).join().timeout(_publicIpTimeout),
-          );
-          if (payload is! Map) throw const FormatException('Invalid IP result');
-          final ip = '${payload['ip'] ?? payload['query'] ?? ''}'.trim();
-          if (ip.isEmpty) throw const FormatException('Missing public IP');
-          if (_connection['serverId'] != server.id ||
-              _connection['state'] != 'connected') {
-            return;
+          final body = await utf8.decoder
+              .bind(response)
+              .fold(StringBuffer(), (buffer, chunk) {
+                if (buffer.length + chunk.length > 32000) {
+                  throw const FormatException(
+                    'IP response exceeds the size limit',
+                  );
+                }
+                return buffer..write(chunk);
+              })
+              .timeout(_publicIpTimeout);
+          final text = body.toString().trim();
+          final decoded = text.startsWith('{') ? jsonDecode(text) : null;
+          final payload = decoded is Map ? decoded : const {};
+          final ip =
+              (decoded is Map
+                      ? (payload['ip'] ?? payload['query'])?.toString() ?? ''
+                      : text)
+                  .trim();
+          if (InternetAddress.tryParse(ip) == null) {
+            throw const FormatException('Missing or invalid public IP');
           }
+          if (!isCurrent()) return;
           final countryCode =
               [
                     payload['country_code'],
@@ -2230,14 +2494,13 @@ final class WindowsPlatformBackend
           );
           return;
         } on Object catch (error) {
+          if (!isCurrent()) return;
           _log(
             'warning',
             'IP timing: attempt ${attempt + 1} failed at $stage '
                 '(${error.runtimeType})',
           );
-          if (attempt == 0 &&
-              _connection['serverId'] == server.id &&
-              _connection['state'] == 'connected') {
+          if (attempt == 0) {
             await Future<void>.delayed(const Duration(milliseconds: 350));
             continue;
           }
@@ -2245,8 +2508,9 @@ final class WindowsPlatformBackend
         }
       }
     } on Object {
-      if (_connection['serverId'] == server.id &&
-          _connection['state'] == 'connected') {
+      if (isCurrent()) {
+        _connection = {..._connection, 'publicIpChecked': true};
+        _emit('connectionState', _connection);
         _log('warning', 'Public IP check failed');
       }
     } finally {
@@ -2444,8 +2708,16 @@ final class WindowsPlatformBackend
       _trafficClient = null;
       _trafficMetricsPort = null;
     }
-    await _aetherSession?.stop();
-    _aetherSession = null;
+    _monitor?.cancel();
+    _expectXray = false;
+    // Preserve frontend ownership until its stop below has run.
+    Object? failure;
+    try {
+      await _aetherSession?.stop();
+      _aetherSession = null;
+    } on Object catch (error) {
+      failure = error;
+    }
     _customTrafficInputs = null;
     final systemProxyWasEnabled = _systemProxyEnabled;
     final shouldStopTunFrontend = _expectTunFrontend || _tunFrontendMayExist;
@@ -2456,11 +2728,10 @@ final class WindowsPlatformBackend
     _resetTestingPings();
     _expectXray = false;
     _expectTunFrontend = false;
-    Object? failure;
     try {
       await _host.disableSystemProxy();
     } on Object catch (error) {
-      failure = error;
+      failure ??= error;
     }
     try {
       await _host.stopSpeedtestXray().timeout(const Duration(seconds: 1));
@@ -2632,6 +2903,14 @@ final class WindowsPlatformBackend
       'publicCity': state == 'connected' ? _connection['publicCity'] : null,
       'publicIpChecked':
           state == 'connected' && _connection['publicIpChecked'] == true,
+      'aetherEndpoint':
+          state == 'connected' && server?.customProfile?.kind == 'aether'
+          ? _aetherSession?.selectedPath?.endpoint
+          : null,
+      'aetherInnerEndpoint':
+          state == 'connected' && server?.customProfile?.kind == 'aether'
+          ? _aetherSession?.selectedPath?.innerEndpoint
+          : null,
       'error': error,
     };
     _emit('connectionState', _connection);
@@ -2975,14 +3254,27 @@ final class WindowsPlatformBackend
   int _integerSetting(String key, int fallback) =>
       _settings[key] is num ? (_settings[key]! as num).toInt() : fallback;
 
-  Future<void> _awaitTunReady() async {
+  Future<void> _awaitTunReady({
+    bool nativeXray = false,
+    void Function()? checkCancelled,
+  }) async {
     final probe = _tunReadinessProbe;
     if (probe != null) return probe();
     if (_proxyReadinessProbe != null) return;
     final configured = '${_settings['vpnInterfaceAddress'] ?? ''}'.trim();
     final address = configured.split('/').first;
-    final deadline = DateTime.now().add(const Duration(seconds: 4));
-    while (DateTime.now().isBefore(deadline)) {
+    // Wintun can take up to 15 seconds to finish device creation.
+    final budget = Duration(seconds: nativeXray ? 18 : 4);
+    final elapsed = Stopwatch()..start();
+    while (elapsed.elapsed < budget) {
+      checkCancelled?.call();
+      if (nativeXray) {
+        final status = await _host.getXrayStatus().timeout(
+          const Duration(seconds: 1),
+        );
+        checkCancelled?.call();
+        if (status['running'] == false) break;
+      }
       try {
         final interfaces = await NetworkInterface.list(
           includeLoopback: false,
@@ -2990,7 +3282,7 @@ final class WindowsPlatformBackend
         );
         if (interfaces.any(
           (item) =>
-              item.name.toLowerCase() == 'niran' ||
+              (!nativeXray && item.name.toLowerCase() == 'niran') ||
               item.addresses.any((candidate) => candidate.address == address),
         )) {
           return;
@@ -2999,6 +3291,23 @@ final class WindowsPlatformBackend
         // The next bounded probe may observe the adapter after route setup.
       }
       await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    checkCancelled?.call();
+    if (nativeXray) {
+      final logs = await _host.drainXrayLogs().timeout(
+        const Duration(seconds: 1),
+        onTimeout: () => const [],
+      );
+      if (logs.any((line) {
+        final lower = line.toLowerCase();
+        return lower.contains('failed to setup adapter') ||
+            lower.contains('timed out waiting for device query');
+      })) {
+        throw _platformError(
+          'tun_adapter',
+          'Windows Wintun adapter setup failed before TUN became ready.',
+        );
+      }
     }
     throw _platformError('tun_startup', 'TUN interface did not become ready');
   }
@@ -3125,6 +3434,15 @@ final class WindowsPlatformBackend
   }
 
   String _connectionUserError(Object error) {
+    if (error is PlatformException && error.code == 'port_in_use') {
+      return 'A local proxy port is already in use. Check the local ports.';
+    }
+    if (error is PlatformException && error.code == 'core_version') {
+      return 'Could not verify the bundled Core. Try Retry Core.';
+    }
+    if (error is PlatformException && error.code == 'tun_adapter') {
+      return 'Windows could not create the Wintun adapter.';
+    }
     final details = _safeError(error).toLowerCase();
     if (_tunEnabled &&
         (details.contains('unable to set route') ||

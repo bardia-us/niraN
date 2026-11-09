@@ -2,6 +2,7 @@ import 'dart:ui' as ui;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/localization/app_strings.dart';
@@ -41,6 +42,8 @@ class _AetherProfileScreenState extends State<AetherProfileScreen> {
     'psiphon': 'off',
     'scan': 'balanced',
     'carrier': 'h2',
+    'fingerprint': 'native',
+    'endpointHistory': <String, dynamic>{},
     'ipFamily': 'v4',
     'psiphonMode': 'auto',
     'psiphonRegion': '',
@@ -69,6 +72,13 @@ class _AetherProfileScreenState extends State<AetherProfileScreen> {
   String? _preparedState;
   Map<String, String>? _scanCandidate;
   bool _scanApplied = false;
+  Map<String, dynamic>? _activePath;
+  StreamSubscription<Map<dynamic, dynamic>>? _pathEvents;
+  Map<dynamic, dynamic>? _suggestion;
+  int _suggestionRevision = 0;
+  bool _suggestionLoading = false;
+  bool _suggestionError = false;
+  bool _suggestionOpen = false;
   String _savedEndpoint = '';
   String _savedOuter = '';
   String _savedInner = '';
@@ -86,13 +96,23 @@ class _AetherProfileScreenState extends State<AetherProfileScreen> {
 
   void _changeOption(String key, String selected) {
     if (_values[key] == selected) return;
+    if (key == 'protocol') {
+      final history = Map<String, dynamic>.from(
+        _values['endpointHistory'] as Map? ?? {},
+      );
+      history['${_values['protocol']}'] = {
+        if (!_nested) 'endpoint': _endpoint.text.trim(),
+        if (_nested) 'outerEndpoint': _outerEndpoint.text.trim(),
+        if (_nested) 'innerEndpoint': _innerEndpoint.text.trim(),
+      };
+      _values['endpointHistory'] = history;
+      final restored = history[selected] as Map? ?? const {};
+      _endpoint.text = '${restored['endpoint'] ?? ''}';
+      _outerEndpoint.text = '${restored['outerEndpoint'] ?? ''}';
+      _innerEndpoint.text = '${restored['innerEndpoint'] ?? ''}';
+    }
     _values[key] = selected;
     if (key == 'protocol') {
-      // Addresses belong to a particular protocol/hop; never reinterpret a
-      // previous MASQUE endpoint as a WireGuard endpoint after switching mode.
-      _endpoint.clear();
-      _outerEndpoint.clear();
-      _innerEndpoint.clear();
       if (_udp) {
         _values['fragment'] = false;
         _values['ech'] = false;
@@ -140,7 +160,30 @@ class _AetherProfileScreenState extends State<AetherProfileScreen> {
     _available = widget.server == null;
     _savedName = _name.text;
     _savedValues = Map.of(_values);
-    if (widget.server != null) _load();
+    if (widget.server != null) {
+      if (widget.backend == null) {
+        _pathEvents = NirangNative.events.listen(_onConnectionEvent);
+      }
+      _load();
+    }
+  }
+
+  void _onConnectionEvent(Map<dynamic, dynamic> event) {
+    if (event['type'] != 'connectionState') return;
+    final state = event['data'];
+    if (state is! Map) return;
+    final path =
+        state['state'] == 'connected' &&
+            state['serverId'] == widget.server?.id &&
+            state['aetherEndpoint'] is String
+        ? <String, dynamic>{
+            'endpoint': state['aetherEndpoint'],
+            'innerEndpoint': state['aetherInnerEndpoint'],
+          }
+        : null;
+    if (mounted && !mapEquals(path, _activePath)) {
+      setState(() => _activePath = path);
+    }
   }
 
   Future<void> _load() async {
@@ -151,6 +194,9 @@ class _AetherProfileScreenState extends State<AetherProfileScreen> {
     try {
       final result = await _backend.getAetherProfile(widget.server!.id);
       if (!mounted) return;
+      _activePath = result['activePath'] is Map
+          ? Map<String, dynamic>.from(result['activePath'] as Map)
+          : null;
       final values = result['values'];
       if (values is Map) {
         for (final entry in values.entries) {
@@ -188,6 +234,7 @@ class _AetherProfileScreenState extends State<AetherProfileScreen> {
 
   @override
   void dispose() {
+    unawaited(_pathEvents?.cancel());
     if (_renewing) {
       unawaited(_backend.cancelAetherPreparation().catchError((_) => false));
     }
@@ -274,6 +321,12 @@ class _AetherProfileScreenState extends State<AetherProfileScreen> {
       setState(() {
         _preparedState = state;
         _scanCandidate = candidate;
+        if (candidate != null && !_readOnly) {
+          _endpoint.text = candidate['endpoint'] ?? '';
+          _outerEndpoint.text = candidate['outerEndpoint'] ?? '';
+          _innerEndpoint.text = candidate['innerEndpoint'] ?? '';
+          _scanApplied = true;
+        }
       });
     } catch (error) {
       if (mounted) setState(() => _error = _message(error));
@@ -281,19 +334,6 @@ class _AetherProfileScreenState extends State<AetherProfileScreen> {
       _preparing = false;
       if (mounted) setState(() => _busy = false);
     }
-  }
-
-  void _applyScanCandidate() {
-    final candidate = _scanCandidate;
-    if (candidate == null || _busy || _readOnly || !_available) return;
-    setState(() {
-      _endpoint.text = candidate['endpoint'] ?? '';
-      _outerEndpoint.text = candidate['outerEndpoint'] ?? '';
-      _innerEndpoint.text = candidate['innerEndpoint'] ?? '';
-      _scanCandidate = null;
-      _scanApplied = true;
-      _preparedState = null;
-    });
   }
 
   Future<void> _renewIdentity() async {
@@ -473,7 +513,141 @@ class _AetherProfileScreenState extends State<AetherProfileScreen> {
       setState(() {
         _changeOption(key, selected);
       });
+      if (_suggestionOpen) unawaited(_loadSuggestion());
     }
+  }
+
+  Future<void> _loadSuggestion() async {
+    final backend = _backend;
+    if (backend is! NiranAetherSuggestionBackend) return;
+    final revision = ++_suggestionRevision;
+    final values = _formValues;
+    setState(() {
+      _suggestion = null;
+      _suggestionLoading = true;
+      _suggestionError = false;
+    });
+    try {
+      final result = await (backend as NiranAetherSuggestionBackend)
+          .getAetherEndpointSuggestion(values);
+      if (mounted &&
+          revision == _suggestionRevision &&
+          mapEquals(values, _formValues)) {
+        setState(() => _suggestion = result);
+      }
+    } on Object {
+      if (mounted &&
+          revision == _suggestionRevision &&
+          mapEquals(values, _formValues)) {
+        setState(() => _suggestionError = true);
+      }
+    } finally {
+      if (mounted && revision == _suggestionRevision) {
+        setState(() => _suggestionLoading = false);
+      }
+    }
+  }
+
+  Future<void> _applySuggestion() async {
+    final shown = _suggestion;
+    final backend = _backend;
+    if (shown == null ||
+        backend is! NiranAetherSuggestionBackend ||
+        _readOnly ||
+        _busy) {
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      final fresh = await (backend as NiranAetherSuggestionBackend)
+          .getAetherEndpointSuggestion(_formValues);
+      if (!mounted) return;
+      final endpoints = fresh['endpoints'];
+      setState(() {
+        _suggestion = fresh;
+        if (fresh['available'] != true ||
+            endpoints is! Map ||
+            shown['kind'] != fresh['kind'] ||
+            shown['at'] != fresh['at'] ||
+            shown['endpoints'] is! Map ||
+            !mapEquals(shown['endpoints'] as Map, endpoints)) {
+          _error = _t(
+            'The suggestion changed. Review it and try again.',
+            'پیشنهاد عوض شد. دوباره بررسی و انتخابش کن.',
+          );
+          return;
+        }
+        if (_nested) {
+          _outerEndpoint.text = endpoints['outerEndpoint'] as String;
+          if (endpoints['innerEndpoint'] case final String inner) {
+            _innerEndpoint.text = inner;
+          }
+        } else {
+          _endpoint.text = endpoints['endpoint'] as String;
+        }
+        _error = null;
+        _preparedState = null;
+        _scanCandidate = null;
+        _scanApplied = false;
+      });
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = _message(error));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Widget _suggestionTile() {
+    final endpoints = _suggestion?['endpoints'];
+    final available = _suggestion?['available'] == true && endpoints is Map;
+    final network = switch (_suggestion?['kind']) {
+      'wifi' => 'Wi-Fi',
+      'ethernet' => _t('Ethernet', 'اترنت'),
+      'mobile' => _t('Mobile data', 'دادهٔ همراه'),
+      _ => _t('this network type', 'این نوع شبکه'),
+    };
+    return ExpansionTile(
+      key: const ValueKey('aether-endpoint-suggestion'),
+      leading: const Icon(Icons.history_rounded),
+      title: Text(_t('Endpoint suggestion', 'پیشنهاد IP اتصال')),
+      onExpansionChanged: (expanded) {
+        _suggestionOpen = expanded;
+        if (expanded) unawaited(_loadSuggestion());
+      },
+      childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      children: [
+        if (_suggestionLoading) const LinearProgressIndicator(),
+        Text(
+          _suggestionError
+              ? _t('History is unavailable.', 'سابقه در دسترس نیست.')
+              : available
+              ? _t(
+                  'Last successful endpoint on $network.',
+                  'آخرین IP موفق روی $network.',
+                )
+              : _t(
+                  'A successful connection check will populate this history.',
+                  'بعد از بررسی موفق اتصال، IP اینجا ثبت می‌شود.',
+                ),
+        ),
+        if (available) ...[
+          SelectableText(
+            endpoints.values.join(' → '),
+            textDirection: TextDirection.ltr,
+          ),
+          TextButton(
+            key: const ValueKey('aether-apply-suggestion'),
+            onPressed: _readOnly || _busy ? null : _applySuggestion,
+            child: Text(_t('Use this IP', 'استفاده از این IP')),
+          ),
+        ],
+        if (!_suggestionLoading)
+          TextButton(
+            onPressed: _busy ? null : _loadSuggestion,
+            child: Text(_t('Refresh suggestion', 'تازه‌کردن پیشنهاد')),
+          ),
+      ],
+    );
   }
 
   Widget _choice(
@@ -528,6 +702,48 @@ class _AetherProfileScreenState extends State<AetherProfileScreen> {
       ),
     ),
   );
+  Widget _scanFeedback() {
+    if (!_preparing && _scanCandidate == null) return const SizedBox.shrink();
+    final result = _scanCandidate?.values
+        .where((v) => v.isNotEmpty)
+        .join(' → ');
+    return Padding(
+      key: const ValueKey('aether-scan-feedback'),
+      padding: const EdgeInsets.fromLTRB(24, 10, 24, 0),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_preparing)
+            const LinearProgressIndicator(
+              minHeight: 3,
+              borderRadius: BorderRadius.all(Radius.circular(4)),
+            ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Icon(
+                _preparing
+                    ? Icons.travel_explore_rounded
+                    : Icons.check_circle_rounded,
+                size: 18,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _preparing
+                      ? _t('Finding an endpoint…', 'در حال یافتن IP…')
+                      : _t('IP found: $result', 'IP پیدا شد: $result'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _actions() => SafeArea(
     top: false,
     child: Padding(
@@ -596,7 +812,17 @@ class _AetherProfileScreenState extends State<AetherProfileScreen> {
                   ? .55
                   : .65,
             ),
-            child: _actions(),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  child: _scanFeedback(),
+                ),
+                _actions(),
+              ],
+            ),
           ),
         ),
       ),
@@ -611,7 +837,8 @@ class _AetherProfileScreenState extends State<AetherProfileScreen> {
                   16,
                   // Scaffold already resizes above the keyboard; padding becomes
                   // zero there, while gesture/three-button navigation stays clear.
-                  110 + MediaQuery.paddingOf(context).bottom,
+                  (_preparing || _scanCandidate != null ? 178 : 110) +
+                      MediaQuery.paddingOf(context).bottom,
                 ),
                 children: [
                   Center(
@@ -621,6 +848,24 @@ class _AetherProfileScreenState extends State<AetherProfileScreen> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           if (_busy) const LinearProgressIndicator(),
+                          if (_activePath case final Map<String, dynamic> path)
+                            ExpansionTile(
+                              key: const ValueKey('aether-active-path'),
+                              leading: const Icon(Icons.route_rounded),
+                              title: Text(_t('Connection path', 'مسیر اتصال')),
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  child: SelectableText(
+                                    [path['endpoint'], path['innerEndpoint']]
+                                        .whereType<String>()
+                                        .where((v) => v.isNotEmpty)
+                                        .join(' → '),
+                                    textDirection: TextDirection.ltr,
+                                  ),
+                                ),
+                              ],
+                            ),
                           if (_renewing)
                             TextButton(
                               onPressed: () =>
@@ -650,22 +895,6 @@ class _AetherProfileScreenState extends State<AetherProfileScreen> {
                                 textDirection: TextDirection.ltr,
                               ),
                             ),
-                            if (!_readOnly)
-                              ClaySurface(
-                                selected: true,
-                                radius: 14,
-                                child: TextButton.icon(
-                                  key: const ValueKey('aether-apply-scan'),
-                                  onPressed: _busy ? null : _applyScanCandidate,
-                                  icon: const Icon(Icons.check_rounded),
-                                  label: Text(
-                                    _t(
-                                      'Apply endpoint to form',
-                                      'اعمال IP در فرم',
-                                    ),
-                                  ),
-                                ),
-                              ),
                             if (_readOnly)
                               Text(
                                 _t(
@@ -846,6 +1075,32 @@ class _AetherProfileScreenState extends State<AetherProfileScreen> {
                               enabled: !_udp,
                             ),
                             _choice(
+                              'fingerprint',
+                              _t('TLS fingerprint', 'اثر انگشت TLS'),
+                              const {
+                                'native': 'Native (BoringSSL)',
+                                'chrome': 'Chrome',
+                                'chrome-120': 'Chrome 120',
+                                'firefox': 'Firefox',
+                                'semi-python': 'Semi-Python',
+                                'go': 'Go',
+                              },
+                              enabled: !_udp,
+                            ),
+                            if (_udp)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                ),
+                                child: Text(
+                                  _t(
+                                    'WireGuard has no TLS handshake; browser fingerprints apply only to MASQUE modes.',
+                                    'وایرگارد دست‌دهی TLS ندارد؛ اثر انگشت مرورگر فقط برای حالت‌های MASQUE است.',
+                                  ),
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ),
+                            _choice(
                               'ipFamily',
                               _t('IP family', 'خانواده IP'),
                               const {
@@ -916,6 +1171,9 @@ class _AetherProfileScreenState extends State<AetherProfileScreen> {
                                 ],
                               ),
                             ),
+                            if (_backend is NiranAetherSuggestionBackend &&
+                                _values['psiphon'] != 'only')
+                              _suggestionTile(),
                           ]),
                           const SizedBox(height: 14),
                           _settingsCard([
@@ -987,8 +1245,16 @@ class _AetherProfileScreenState extends State<AetherProfileScreen> {
 }
 
 class _NativeAetherBridge
-    implements NiranAetherBackend, NiranAetherDraftBackend {
+    implements
+        NiranAetherBackend,
+        NiranAetherDraftBackend,
+        NiranAetherSuggestionBackend {
   const _NativeAetherBridge();
+  @override
+  Future<Map<dynamic, dynamic>> getAetherEndpointSuggestion(
+    Map<String, Object?> values,
+  ) => NirangNative.getAetherEndpointSuggestion(values);
+
   @override
   Future<Map<dynamic, dynamic>> scanAetherDraft({
     required String previewId,

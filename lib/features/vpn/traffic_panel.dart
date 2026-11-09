@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/formatters.dart';
 import '../../core/localization/app_strings.dart';
 import '../../core/widgets/glass_surface.dart';
+import '../../core/widgets/usage_help_dialog.dart';
 import 'app_controller.dart';
 
 /// Only this small panel listens to the two-second counter stream.
@@ -45,6 +46,18 @@ class TrafficPanel extends ConsumerWidget {
                       fontWeight: FontWeight.w700,
                     ),
                   ),
+                ),
+                IconButton(
+                  tooltip: context.s('trafficUsageHelp'),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => showUsageHelpDialog(
+                    context,
+                    title: context.s('niranTraffic'),
+                    description:
+                        '${context.s('trafficScopeHint')} '
+                        '${context.s('trafficMidnightHint')}',
+                  ),
+                  icon: const Icon(Icons.help_outline_rounded, size: 17),
                 ),
               ],
             ),

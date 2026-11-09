@@ -1,43 +1,89 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:niran/core/windows_release_state.dart';
 
 void main() {
-  test('fresh install does not show What\'s New', () async {
-    final directory = await Directory.systemTemp.createTemp('niran-release-');
+  late Directory directory;
+  late File ledger;
+  late WindowsReleaseState state;
+
+  setUp(() async {
+    directory = await Directory.systemTemp.createTemp('niran-release-');
     addTearDown(() => directory.delete(recursive: true));
-    final state = WindowsReleaseState(directory: directory);
-    expect(await state.shouldShowWhatsNew('0.3.6'), isFalse);
+    ledger = File('${directory.path}/release-state.json');
+    state = WindowsReleaseState(directory: directory);
   });
 
-  test('upgrade shows once and acknowledgement persists', () async {
-    final directory = await Directory.systemTemp.createTemp('niran-release-');
-    addTearDown(() => directory.delete(recursive: true));
-    final state = WindowsReleaseState(directory: directory);
-    await state.shouldShowWhatsNew('0.3.5');
-    expect(await state.shouldShowWhatsNew('0.3.6'), isTrue);
-    await state.markSeen('0.3.6');
-    expect(await state.shouldShowWhatsNew('0.3.6'), isFalse);
+  test(
+    'fresh install records the build before returning its only claim',
+    () async {
+      expect(await state.claimWhatsNew('0.4.1+23'), isTrue);
+      expect(
+        jsonDecode(await ledger.readAsString())['seen_version'],
+        '0.4.1+23',
+      );
+      expect(
+        await WindowsReleaseState(
+          directory: directory,
+        ).claimWhatsNew('0.4.1+23'),
+        isFalse,
+      );
+    },
+  );
+
+  test('old state with an interrupted upgrade still shows once', () async {
+    await ledger.writeAsString(
+      jsonEncode({
+        'installed_version': '0.4.1+23',
+        'seen_version': '0.4.1+22',
+        'upgraded_from_version': '0.4.1+22',
+      }),
+    );
+    expect(await state.claimWhatsNew('0.4.1+23'), isTrue);
+    expect(await state.claimWhatsNew('0.4.1+23'), isFalse);
   });
 
-  test('replacement build of the same release shows once', () async {
-    final directory = await Directory.systemTemp.createTemp('niran-release-');
-    addTearDown(() => directory.delete(recursive: true));
-    final state = WindowsReleaseState(directory: directory);
-    await state.shouldShowWhatsNew('0.3.6+9');
-    expect(await state.shouldShowWhatsNew('0.3.6+10'), isTrue);
-    await state.markSeen('0.3.6+10');
-    expect(await state.shouldShowWhatsNew('0.3.6+10'), isFalse);
+  test(
+    'already seen legacy builds stay seen, including across downgrade',
+    () async {
+      await ledger.writeAsString(
+        jsonEncode({
+          'installed_version': '0.4.1+23',
+          'seen_version': '0.4.1+23',
+        }),
+      );
+      expect(await state.claimWhatsNew('0.4.1+23'), isFalse);
+      expect(await state.claimWhatsNew('0.4.1+22'), isFalse);
+      expect(await state.claimWhatsNew('0.4.1+23'), isFalse);
+      expect(await state.claimWhatsNew('0.4.1+24'), isTrue);
+    },
+  );
+
+  test('simultaneous claims across instances have a single winner', () async {
+    final claims = await Future.wait([
+      state.claimWhatsNew('0.4.1+23'),
+      WindowsReleaseState(directory: directory).claimWhatsNew('0.4.1+23'),
+    ]);
+    expect(claims, [true, false]);
   });
 
-  test('0.3.6 QA upgrade to 0.3.7 shows once', () async {
-    final directory = await Directory.systemTemp.createTemp('niran-release-');
-    addTearDown(() => directory.delete(recursive: true));
-    final state = WindowsReleaseState(directory: directory);
-    await state.shouldShowWhatsNew('0.3.6+10');
-    expect(await state.shouldShowWhatsNew('0.3.7+11'), isTrue);
-    await state.markSeen('0.3.7+11');
-    expect(await state.shouldShowWhatsNew('0.3.7+11'), isFalse);
-  });
+  test(
+    'failed commit preserves the ledger and the claim can be retried',
+    () async {
+      await ledger.writeAsString(jsonEncode({'seen_version': '0.4.1+22'}));
+      final blocked = await Directory('${ledger.path}.tmp').create();
+      await expectLater(
+        state.claimWhatsNew('0.4.1+23'),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(
+        jsonDecode(await ledger.readAsString())['seen_version'],
+        '0.4.1+22',
+      );
+      await blocked.delete();
+      expect(await state.claimWhatsNew('0.4.1+23'), isTrue);
+    },
+  );
 }

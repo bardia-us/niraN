@@ -87,6 +87,25 @@ class FakeDraftAether extends FakeAether implements NiranAetherDraftBackend {
   }
 }
 
+class FakeSuggestionAether extends FakeAether
+    implements NiranAetherSuggestionBackend {
+  String endpoint = '162.159.192.1:443';
+  int reads = 0;
+
+  @override
+  Future<Map<dynamic, dynamic>> getAetherEndpointSuggestion(
+    Map<String, Object?> values,
+  ) async {
+    reads++;
+    return {
+      'available': true,
+      'kind': 'wifi',
+      'at': 1,
+      'endpoints': {'endpoint': endpoint},
+    };
+  }
+}
+
 class PendingDraftAether extends FakeDraftAether {
   final pending = Completer<Map<dynamic, dynamic>>();
   int cancellations = 0;
@@ -148,6 +167,130 @@ Future<void> choose(WidgetTester tester, String key, String value) async {
 }
 
 void main() {
+  testWidgets(
+    'endpoint suggestion rechecks and edits the draft without saving',
+    (tester) async {
+      final backend = FakeSuggestionAether();
+      await mount(tester, AetherProfileScreen(backend: backend));
+      final tile = find.byKey(const ValueKey('aether-endpoint-suggestion'));
+      await tester.ensureVisible(tile);
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      final apply = find.byKey(const ValueKey('aether-apply-suggestion'));
+      await tester.ensureVisible(apply);
+      backend.endpoint = '162.159.193.1:443';
+      await tester.tap(apply);
+      await tester.pumpAndSettle();
+      expect(backend.reads, 2);
+      expect(backend.saved, isNull);
+      final field = find.byKey(const ValueKey('aether-endpoint'));
+      expect(tester.widget<TextFormField>(field).controller!.text, isEmpty);
+      await tester.ensureVisible(apply);
+      await tester.tap(apply);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextFormField>(field).controller!.text,
+        backend.endpoint,
+      );
+      expect(backend.saved, isNull);
+    },
+  );
+  testWidgets(
+    'protocol changes retain separate endpoint history across save/reopen',
+    (tester) async {
+      final backend = FakeAether(
+        values: {'protocol': 'masque', 'endpoint': '162.159.192.1:443'},
+      );
+      await mount(
+        tester,
+        Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => AetherProfileScreen(
+                    server: server('a', aether: true),
+                    backend: backend,
+                  ),
+                ),
+              ),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      await choose(tester, 'protocol', 'WireGuard (WARP)');
+      final endpoint = find.byKey(const ValueKey('aether-endpoint'));
+      await tester.ensureVisible(endpoint);
+      expect(tester.widget<TextFormField>(endpoint).controller!.text, '');
+      await tester.enterText(endpoint, '162.159.193.1:2408');
+      await choose(tester, 'protocol', 'MASQUE (Aether)');
+      expect(
+        tester.widget<TextFormField>(endpoint).controller!.text,
+        '162.159.192.1:443',
+      );
+      await tester.tap(find.byKey(const ValueKey('aether-save')));
+      await tester.pumpAndSettle();
+      expect((backend.saved?['endpointHistory'] as Map)['wg'], {
+        'endpoint': '162.159.193.1:2408',
+      });
+      await tester.pumpWidget(const SizedBox.shrink());
+      await mount(
+        tester,
+        AetherProfileScreen(
+          server: server('a', aether: true),
+          backend: FakeAether(values: {...backend.saved!}..remove('name')),
+        ),
+      );
+      await choose(tester, 'protocol', 'WireGuard (WARP)');
+      expect(
+        tester
+            .widget<TextFormField>(
+              find.byKey(const ValueKey('aether-endpoint')),
+            )
+            .controller!
+            .text,
+        '162.159.193.1:2408',
+      );
+    },
+  );
+
+  testWidgets(
+    'MASQUE fingerprint is editable, saved and disabled for plain WireGuard',
+    (tester) async {
+      final backend = FakeAether();
+      await mount(
+        tester,
+        Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => AetherProfileScreen(backend: backend),
+                ),
+              ),
+              child: const Text('Open editor'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open editor'));
+      await tester.pumpAndSettle();
+      expect(find.text('Native (BoringSSL)'), findsOneWidget);
+      await choose(tester, 'fingerprint', 'Firefox');
+      await tester.tap(find.byKey(const ValueKey('aether-save')));
+      await tester.pumpAndSettle();
+      expect(backend.saved?['fingerprint'], 'firefox');
+      await mount(tester, AetherProfileScreen(backend: FakeAether()));
+      await choose(tester, 'protocol', 'WireGuard (WARP)');
+      final choice = find.byKey(const ValueKey('aether-fingerprint'));
+      await tester.ensureVisible(choice);
+      expect(tester.widget<ListTile>(choice).enabled, false);
+    },
+  );
+
   testWidgets('Scan becomes Cancel in the same single-surface footer button', (
     tester,
   ) async {
@@ -204,7 +347,7 @@ void main() {
       expect(backend.scanned?['protocol'], 'mim');
       expect(backend.saved, isNull);
       expect(find.byKey(const ValueKey('aether-scan-result')), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('aether-apply-scan')));
+      expect(find.byKey(const ValueKey('aether-apply-scan')), findsNothing);
       await tester.pumpAndSettle();
       expect(backend.saved, isNull);
       await tester.pumpAndSettle();
@@ -375,7 +518,7 @@ void main() {
   });
 
   testWidgets(
-    'scan endpoint is only saved after explicit local Apply and Save',
+    'scan automatically fills endpoints without silently saving the profile',
     (tester) async {
       final backend = FakeAether(values: {'protocol': 'mim', 'carrier': 'h2'})
         ..scan = {
@@ -394,20 +537,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('aether-scan-result')), findsOneWidget);
       expect(backend.saved, isNull);
-      expect(
-        tester
-            .widget<TextFormField>(
-              find.byKey(const ValueKey('aether-outer-endpoint')),
-            )
-            .controller!
-            .text,
-        '',
-      );
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('aether-apply-scan')),
-      );
-      await tester.tap(find.byKey(const ValueKey('aether-apply-scan')));
-      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('aether-apply-scan')), findsNothing);
       expect(backend.saved, isNull);
       expect(
         tester

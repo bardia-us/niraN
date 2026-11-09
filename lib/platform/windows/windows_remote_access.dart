@@ -330,6 +330,60 @@ final class WindowsRemoteAccessService
     return RemoteSubscription(response.bytes, response.usageHeader);
   }
 
+  Future<void> submitFeedback(Map<String, Object?> report) async {
+    const fields = {
+      'report_id',
+      'message',
+      'diagnostics',
+      'ui_metrics',
+      'selected_server',
+      'selected_config',
+    };
+    final reportId = report['report_id'];
+    if (reportId is! String || !report.keys.every(fields.contains)) {
+      throw const FormatException('Invalid feedback');
+    }
+    await _load();
+    if (_record?['consent_accepted'] != true ||
+        _record?['consent_version'] != _consentVersion) {
+      throw const DeviceAccessException(
+        'consent_required',
+        'Device registration consent is required',
+      );
+    }
+    final pending = _operation;
+    if (pending != null) await pending;
+    if (_token == null) {
+      await _register();
+    } else {
+      await _refreshRuntimeVersion();
+    }
+    Future<RegistryResponse> send() {
+      final payload = {..._authorizedPayload('feedback'), ...report};
+      if (utf8.encode(jsonEncode(payload)).length > 98304) {
+        throw const FormatException('Feedback is too large');
+      }
+      return _transport.send(payload, token: _token, maximumBytes: 16384);
+    }
+
+    final previousToken = _token;
+    var response = await send();
+    if (response.statusCode == HttpStatus.unauthorized) {
+      final pending = _operation;
+      if (pending != null) await pending;
+      if (_token == previousToken || _token == null) {
+        await _register();
+      }
+      response = await send();
+    }
+    if ((response.statusCode != HttpStatus.ok &&
+            response.statusCode != HttpStatus.created) ||
+        response.json?['ok'] != true ||
+        response.json?['report_id'] != reportId) {
+      throw HttpException('Feedback HTTP ${response.statusCode}');
+    }
+  }
+
   Future<void> _register() async {
     try {
       await _registerOnce();

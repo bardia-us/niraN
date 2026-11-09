@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:niran/platform/windows/windows_native_host.dart';
+import 'package:niran/core/platform/platform_backend.dart';
 import 'package:niran/platform/windows/windows_custom_profile.dart';
 import 'package:niran/platform/windows/windows_platform_backend.dart';
 import 'package:niran/platform/windows/windows_real_delay.dart';
@@ -16,6 +17,296 @@ import 'package:niran/platform/windows/windows_auto_start.dart';
 import 'package:niran/platform/windows/windows_traffic.dart';
 
 void main() {
+  test(
+    'failed automatic Core startup reports the saved selection and cause',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'niran-select-port-',
+      );
+      final host = _FakeWindowsHost();
+      final backend = WindowsPlatformBackend(
+        host: host,
+        dataDirectory: directory,
+        autoStartCore: false,
+        remoteAccess: _AllowedRemoteAccess(),
+        localPortPreflight: (_) async =>
+            throw PlatformException(code: 'port_in_use'),
+      );
+      try {
+        await _seedConnectableServer(directory);
+        await backend.initialize();
+        await expectLater(
+          backend.selectServer('server'),
+          throwsA(
+            isA<SavedSelectionConnectionFailure>()
+                .having(
+                  (failure) => (failure.cause as PlatformException).code,
+                  'reason',
+                  'port_in_use',
+                )
+                .having(
+                  (failure) => failure.servers.singleWhere(
+                    (row) => row['id'] == 'server',
+                  )['selected'],
+                  'saved selection',
+                  true,
+                ),
+          ),
+        );
+        expect(
+          (await backend.initialize())['connection'],
+          containsPair('state', 'error'),
+        );
+        expect(host.running, isFalse);
+      } finally {
+        await backend.disconnect();
+        await directory.delete(recursive: true);
+      }
+    },
+  );
+
+  test('retries a Core version probe after a startup timeout', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'niran-core-retry-',
+    );
+    final host = _FakeWindowsHost()
+      ..coreVersionFailure = PlatformException(
+        code: 'core_version',
+        message: 'Xray Core version check timed out',
+      );
+    final backend = WindowsPlatformBackend(
+      host: host,
+      dataDirectory: directory,
+      autoStartCore: false,
+      remoteAccess: _AllowedRemoteAccess(),
+      proxyReadinessProbe: (_) async {},
+      localPortPreflight: (_) async {},
+      trafficCounterQuery: () async => const TrafficCounters(0, 0),
+    );
+    try {
+      await _seedConnectableServer(directory);
+      final startupFailure = backend.events.firstWhere((event) {
+        final data = event['data'];
+        return event['type'] == 'logEntry' &&
+            data is Map &&
+            data['message'] ==
+                'Background startup task failed: Xray Core version check timed out';
+      });
+      await backend.initialize();
+      await startupFailure.timeout(const Duration(seconds: 2));
+      host.coreVersionFailure = null;
+
+      await backend.selectServer('server');
+
+      expect(host.running, isTrue);
+      expect(
+        (await backend.initialize())['connection'],
+        containsPair('state', 'connected'),
+      );
+    } finally {
+      await backend.disconnect();
+      await directory.delete(recursive: true);
+    }
+  });
+
+  test('updates untouched Aether presets and adds WireGuard once', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'niran-aether-presets-',
+    );
+    final host = _FakeWindowsHost();
+    WindowsPlatformBackend backend() => WindowsPlatformBackend(
+      host: host,
+      dataDirectory: directory,
+      autoStartCore: false,
+      remoteAccess: _AllowedRemoteAccess(),
+    );
+    const codec = WindowsCustomProfileCodec();
+    const legacyOptions = {
+      'protocol': 'wg-over-masque',
+      'scan': 'balanced',
+      'ipFamily': 'v4',
+      'carrier': 'h2',
+      'outerEndpoint': '162.159.199.65:443',
+      'psiphonMode': 'auto',
+      'psiphonRegion': '',
+    };
+    final plain = codec.fromAetherPayload(
+      jsonEncode({...legacyOptions, 'psiphon': 'off'}),
+      id: 'local_builtin_plain',
+      name: 'Aether',
+    );
+    final edited = codec.fromAetherPayload(
+      jsonEncode({...legacyOptions, 'psiphon': 'chain'}),
+      id: 'local_builtin_psiphon',
+      name: 'My edited Psiphon',
+    );
+    final store = File('${directory.path}/aether-profiles.json');
+    await store.writeAsString(
+      jsonEncode({
+        'format': 'dpapi-v1',
+        'payload': await host.protectData(
+          jsonEncode([plain.toPrivateJson(), edited.toPrivateJson()]),
+        ),
+      }),
+    );
+    final first = backend();
+    final second = backend();
+    try {
+      await first.initialize();
+      final updated = await first.getAetherProfile(
+        'custom_local_builtin_plain',
+      );
+      expect(updated['values'], containsPair('protocol', 'masque'));
+      expect(updated['values']['outerEndpoint'], anyOf(isNull, ''));
+      final preserved = await first.getAetherProfile(
+        'custom_local_builtin_psiphon',
+      );
+      expect(preserved['name'], 'My edited Psiphon');
+      expect(preserved['values'], containsPair('protocol', 'wg-over-masque'));
+      final wg = await first.getAetherProfile('custom_local_builtin_wireguard');
+      expect(wg['name'], 'WireGuard');
+      expect(wg['values'], containsPair('protocol', 'wg'));
+      expect(wg['values'], containsPair('psiphon', 'off'));
+      final reopened = await second.initialize();
+      expect(
+        (reopened['servers'] as List).where(
+          (row) => row['id'] == 'custom_local_builtin_wireguard',
+        ),
+        hasLength(1),
+      );
+    } finally {
+      await first.disconnect();
+      await second.disconnect();
+      await directory.delete(recursive: true);
+    }
+  });
+
+  test(
+    'local Aether order survives edit and reopening after reorder',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'niran-aether-order-',
+      );
+      final host = _FakeWindowsHost();
+      WindowsPlatformBackend makeBackend() => WindowsPlatformBackend(
+        host: host,
+        dataDirectory: directory,
+        autoStartCore: false,
+        remoteAccess: _AllowedRemoteAccess(),
+      );
+      List<String> ids(dynamic rows) =>
+          (rows as List).map((row) => row['id'] as String).toList();
+      final backend = makeBackend();
+      try {
+        await backend.initialize();
+        final first = await backend.saveAetherProfile(
+          name: 'First',
+          values: {'protocol': 'masque'},
+        );
+        final second = await backend.saveAetherProfile(
+          name: 'Second',
+          values: {'protocol': 'masque'},
+        );
+        final initialOrder = ids(second['servers']);
+        final edited = await backend.saveAetherProfile(
+          id: first['id'] as String,
+          name: 'Edited',
+          values: {'protocol': 'masque'},
+        );
+        expect(ids(edited['servers']), initialOrder);
+        final reordered = initialOrder.reversed.toList();
+        await backend.reorderServers(reordered);
+        final reopened = makeBackend();
+        try {
+          expect(ids((await reopened.initialize())['servers']), reordered);
+        } finally {
+          await reopened.disconnect();
+        }
+      } finally {
+        await backend.disconnect();
+        await directory.delete(recursive: true);
+      }
+    },
+  );
+
+  test(
+    'global latency completes ordinary subscription rows before slow custom probes',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('niran-ping-order-');
+      final backend = WindowsPlatformBackend(
+        host: _FakeWindowsHost(),
+        dataDirectory: dir,
+        autoStartCore: false,
+        remoteAccess: _AllowedRemoteAccess(),
+        proxyReadinessProbe: (_) async {},
+        realDelayProbe: (_) async => 12,
+      );
+      final finished = <String>[];
+      final sub = backend.events.listen((e) {
+        if (e['type'] == 'serverPing' &&
+            (e['data'] as Map)['status'] == 'success') {
+          finished.add((e['data'] as Map)['id'] as String);
+        }
+      });
+      try {
+        await _seedCustomPreflightTarget(dir);
+        await backend.initialize();
+        await backend.pingAll();
+        expect(finished, ['server', 'custom_preflight_target']);
+      } finally {
+        await sub.cancel();
+        await backend.disconnect();
+        await dir.delete(recursive: true);
+      }
+    },
+  );
+
+  test(
+    'cancelling a pending port preflight never starts its stale core',
+    () async {
+      final dir = await Directory.systemTemp.createTemp(
+        'niran-cancel-before-start-',
+      );
+      final host = _FakeWindowsHost();
+      final entered = Completer<void>();
+      final gate = Completer<void>();
+      final backend = WindowsPlatformBackend(
+        host: host,
+        dataDirectory: dir,
+        autoStartCore: false,
+        remoteAccess: _AllowedRemoteAccess(),
+        proxyReadinessProbe: (_) async {},
+        localPortPreflight: (_) async {
+          if (!entered.isCompleted) entered.complete();
+          await gate.future;
+        },
+      );
+      Future<void>? pending;
+      try {
+        await _seedConnectableServer(dir);
+        await backend.initialize();
+        pending = backend.connect('server');
+        await entered.future.timeout(const Duration(seconds: 2));
+        await backend.disconnect().timeout(const Duration(seconds: 2));
+        gate.complete();
+        await pending.timeout(const Duration(seconds: 2));
+        expect(
+          host.calls.where((v) => v == 'start' || v == 'startSingBox'),
+          isEmpty,
+        );
+        expect(
+          (await backend.initialize())['connection'],
+          containsPair('state', 'disconnected'),
+        );
+      } finally {
+        if (!gate.isCompleted) gate.complete();
+        if (pending != null) await pending;
+        await backend.disconnect();
+        await dir.delete(recursive: true);
+      }
+    },
+  );
+
   test(
     'independent draft scan failure preserves saved profile and live pipeline and allows retry',
     () async {
@@ -70,22 +361,28 @@ void main() {
     },
   );
 
-  test(
-    'IP lookup uses ISO country code rather than human-readable country name',
-    () async {
+  for (final fixture in [
+    (
+      label: 'JSON with ISO country code',
+      body: '{"ip":"192.0.2.1","country":"Germany","country_code":"DE"}',
+      ip: '192.0.2.1',
+      country: 'DE',
+    ),
+    (label: 'plain IPv6', body: '2001:db8::1', ip: '2001:db8::1', country: ''),
+    (
+      label: 'invalid provider result',
+      body: '{"ip":"invalid"}',
+      ip: null,
+      country: null,
+    ),
+  ]) {
+    test('IP lookup completes for ${fixture.label}', () async {
       final directory = await Directory.systemTemp.createTemp(
         'niran-public-country-',
       );
       final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       proxy.listen((request) async {
-        request.response.headers.contentType = ContentType.json;
-        request.response.write(
-          jsonEncode({
-            'ip': '192.0.2.1',
-            'country': 'Germany',
-            'country_code': 'DE',
-          }),
-        );
+        request.response.write(fixture.body);
         await request.response.close();
       });
       final backend = WindowsPlatformBackend(
@@ -115,15 +412,16 @@ void main() {
         await backend.initialize();
         await backend.connect('server');
         final result = await checked.future.timeout(const Duration(seconds: 3));
-        expect(result['publicCountry'], 'DE');
+        expect(result['publicIp'], fixture.ip);
+        expect(result['publicCountry'], fixture.country);
       } finally {
         await subscription.cancel();
         await backend.disconnect();
         await proxy.close(force: true);
         await directory.delete(recursive: true);
       }
-    },
-  );
+    });
+  }
 
   test(
     'selection during background startup cannot start a second pipeline',
@@ -409,6 +707,14 @@ void main() {
             .selectServer('custom_preflight_target')
             .then<Object?>((_) => null, onError: (Object error) => error);
         await entered.future.timeout(const Duration(seconds: 2));
+        await expectLater(
+          backend
+              .selectServer('server')
+              .timeout(const Duration(milliseconds: 250)),
+          throwsA(
+            isA<PlatformException>().having((e) => e.code, 'busy', 'busy'),
+          ),
+        );
         await backend.disconnect().timeout(const Duration(seconds: 2));
         gate.complete();
         final outcome = await pending.timeout(const Duration(seconds: 2));
@@ -1984,6 +2290,59 @@ void main() {
     },
   );
 
+  test(
+    'Real Delay distinguishes EOF, deadline, TLS and other failures',
+    () async {
+      final cases = <Object, String>{
+        const HttpException(
+          'Connection closed before full header was received',
+        ): 'latencyEof',
+        TimeoutException('Deadline'): 'timeout',
+        const HandshakeException('CERTIFICATE_VERIFY_FAILED'): 'latencyTls',
+        const SocketException('Connection refused'): 'failed',
+      };
+      for (final entry in cases.entries) {
+        final result = await measureWindowsRealDelay(
+          target: Uri.parse('https://real-delay.test/generate_204'),
+          proxyPort: 22080,
+          timeout: const Duration(seconds: 2),
+          probe: (_, _, _) async => throw entry.key,
+        );
+        expect(windowsDelayStatus(result), entry.value);
+      }
+    },
+  );
+
+  test(
+    'TUN startup retries one timeout but preserves a distinct failure',
+    () async {
+      var calls = 0;
+      final cancelled = Completer<void>();
+      final delay = await measureWindowsTunStartupDelay(
+        probe: () async => ++calls == 1 ? -1 : 42,
+        isCurrent: () => true,
+        cancelled: cancelled.future,
+        retryPause: Duration.zero,
+      );
+      expect(delay, 42);
+      expect(calls, 2);
+
+      calls = 0;
+      final failure = await measureWindowsTunStartupDelay(
+        probe: () async {
+          calls++;
+          return -3;
+        },
+        isCurrent: () => true,
+        cancelled: cancelled.future,
+        retryPause: Duration.zero,
+      );
+      expect(windowsDelayStatus(failure), 'latencyEof');
+      expect(calls, 1);
+      cancelled.complete();
+    },
+  );
+
   test('Real Delay returns -1 for a failed proxied request', () async {
     expect(
       await measureWindowsRealDelay(
@@ -2578,7 +2937,6 @@ void main() {
       final backend = WindowsPlatformBackend(
         remoteAccess: _AllowedRemoteAccess(),
         autoStartCore: false,
-        useSingBoxTunFrontend: false,
         localPortPreflight: (_) async {},
         host: host,
         dataDirectory: directory,
@@ -2613,6 +2971,60 @@ void main() {
       await directory.delete(recursive: true);
     }
   });
+
+  test(
+    'native TUN waits for the adapter and restores proxy on failure',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'niran-native-tun-ready-',
+      );
+      final host = _FakeWindowsHost();
+      final awaitingAdapter = Completer<void>();
+      final adapter = Completer<void>();
+      final backend = WindowsPlatformBackend(
+        remoteAccess: _AllowedRemoteAccess(),
+        autoStartCore: false,
+        localPortPreflight: (_) async {},
+        host: host,
+        dataDirectory: directory,
+        proxyReadinessProbe: (_) async {},
+        tunReadinessProbe: () {
+          awaitingAdapter.complete();
+          return adapter.future;
+        },
+      );
+      try {
+        await _seedConnectableServer(directory);
+        await backend.initialize();
+        await backend.connect('server');
+        final toggle = backend.updateSettings({'tunEnabled': true});
+        final rejected = expectLater(toggle, throwsA(isA<PlatformException>()));
+        await awaitingAdapter.future.timeout(const Duration(seconds: 2));
+        expect(
+          (await backend.initialize())['connection'],
+          containsPair('state', 'restarting'),
+        );
+        adapter.completeError(
+          PlatformException(
+            code: 'tun_adapter',
+            message: 'Wintun adapter setup failed',
+          ),
+        );
+        await rejected;
+        final state = await backend.initialize();
+        expect(state['connection'], containsPair('state', 'connected'));
+        expect(state['settings'], containsPair('tunEnabled', false));
+        expect(host.running, isTrue);
+        expect(host.calls, containsAllInOrder(['start:tun', 'stop', 'start']));
+      } finally {
+        if (awaitingAdapter.isCompleted && !adapter.isCompleted) {
+          adapter.complete();
+        }
+        await backend.disconnect();
+        await directory.delete(recursive: true);
+      }
+    },
+  );
 
   test('sing-box TUN pipeline starts and stops in dependency order', () async {
     final directory = await Directory.systemTemp.createTemp(
@@ -2959,12 +3371,7 @@ void main() {
         ),
       );
 
-      expect(host.calls, [
-        'validateTunFrontend',
-        'disable',
-        'stopSpeedtest',
-        'stop',
-      ]);
+      expect(host.calls, ['validateTun', 'disable', 'stopSpeedtest', 'stop']);
       expect(host.running, isFalse);
       expect(
         (await backend.initialize())['connection'],
@@ -3226,7 +3633,7 @@ final class _FakeWindowsHost
     implements WindowsNativeHostApi, WindowsRestartHostApi {
   bool failRestart = false;
   @override
-  Future<void> restartApplication() async {
+  Future<void> restartApplication({bool asAdministrator = false}) async {
     if (failRestart) throw PlatformException(code: 'restart_failed');
   }
 
@@ -3242,6 +3649,7 @@ final class _FakeWindowsHost
   Object? tunStartFailure;
   String proxyState = 'niran';
   String coreVersion = 'v26.7.28';
+  Object? coreVersionFailure;
   bool tunFrontendRunning = false;
   String? lastXrayConfig;
 
@@ -3288,7 +3696,10 @@ final class _FakeWindowsHost
   }
 
   @override
-  Future<String> getXrayVersion() async => coreVersion;
+  Future<String> getXrayVersion() async {
+    if (coreVersionFailure case final failure?) throw failure;
+    return coreVersion;
+  }
 
   @override
   Future<String> getSingBoxVersion() async => '1.14.0';

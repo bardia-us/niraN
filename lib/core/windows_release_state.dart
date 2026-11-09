@@ -3,82 +3,73 @@ import 'dart:io';
 
 import 'update_checker.dart';
 
-/// Persistent Windows release lifecycle state.
-///
-/// A fresh install records the current version as already seen. Only a real
-/// upgrade from an older installed version is eligible for What's New.
+/// Persistent claim for the optional What's New notice.
 final class WindowsReleaseState {
   WindowsReleaseState({Directory? directory})
     : _directory = directory ?? _defaultDirectory();
+
+  // The runner owns a single app instance. Serialize claims from all shells
+  // within it, including a remount while an earlier claim is still writing.
+  static Future<void> _pendingClaim = Future<void>.value();
 
   final Directory _directory;
 
   File get _file =>
       File('${_directory.path}${Platform.pathSeparator}release-state.json');
 
-  Future<bool> shouldShowWhatsNew(String currentVersion) async {
-    final current = SemanticVersion.parse(currentVersion);
-    final stored = await _read();
-    final previousText = '${stored['installed_version'] ?? ''}';
-    if (previousText.isEmpty) {
-      await _write({
-        'installed_version': current.toString(),
-        'seen_version': current.toString(),
-      });
-      return false;
-    }
-
-    SemanticVersion previous;
-    try {
-      previous = SemanticVersion.parse(previousText);
-    } on FormatException {
-      await _write({
-        'installed_version': current.toString(),
-        'seen_version': current.toString(),
-      });
-      return false;
-    }
-
-    final upgraded = current.compareTo(previous) > 0;
-    if (upgraded) {
-      await _write({
-        ...stored,
-        'installed_version': current.toString(),
-        'upgraded_from_version': previous.toString(),
-      });
-    } else if (current.compareTo(previous) != 0) {
-      await _write({...stored, 'installed_version': current.toString()});
-    }
-    return upgraded && '${stored['seen_version'] ?? ''}' != current.toString();
+  Future<bool> claimWhatsNew(String version) {
+    final claim = _pendingClaim.then((_) => _claimWhatsNew(version));
+    _pendingClaim = claim.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return claim;
   }
 
-  Future<void> markSeen(String version) async {
-    final normalized = SemanticVersion.parse(version).toString();
+  Future<bool> _claimWhatsNew(String version) async {
+    final current = SemanticVersion.parse(version);
+    final stored = await _read();
+    final installed = _parseVersion(stored['installed_version']);
+    final seen = _parseVersion(stored['seen_version']);
+    if ((seen != null && current.compareTo(seen) <= 0) ||
+        (installed != null && current.compareTo(installed) < 0)) {
+      return false;
+    }
     await _write({
-      ...await _read(),
-      'installed_version': normalized,
-      'seen_version': normalized,
+      ...stored,
+      'installed_version': current.toString(),
+      'seen_version': current.toString(),
+      if (installed != null && current.compareTo(installed) > 0)
+        'upgraded_from_version': installed.toString(),
     });
+    return true;
+  }
+
+  static SemanticVersion? _parseVersion(Object? value) {
+    if (value is! String) return null;
+    try {
+      return SemanticVersion.parse(value);
+    } on FormatException {
+      return null;
+    }
   }
 
   Future<Map<String, Object?>> _read() async {
-    if (!await _file.exists()) return <String, Object?>{};
+    if (!await _file.exists()) return {};
     try {
       final decoded = jsonDecode(await _file.readAsString());
-      if (decoded is Map) {
-        return decoded.map((key, value) => MapEntry('$key', value));
-      }
-    } on Object {
-      // A damaged optional release-state file must never block startup.
+      if (decoded is Map<String, Object?>) return decoded;
+    } on FormatException {
+      // A malformed optional ledger can be replaced by a successful claim.
     }
-    return <String, Object?>{};
+    return {};
   }
 
   Future<void> _write(Map<String, Object?> value) async {
     await _directory.create(recursive: true);
     final temporary = File('${_file.path}.tmp');
     await temporary.writeAsString(jsonEncode(value), flush: true);
-    if (await _file.exists()) await _file.delete();
+    // Replace the previous ledger with one rename in the same directory.
     await temporary.rename(_file.path);
   }
 

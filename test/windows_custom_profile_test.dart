@@ -6,6 +6,19 @@ import 'package:niran/platform/windows/windows_server_record.dart';
 import 'package:niran/platform/windows/windows_subscription_parser.dart';
 
 void main() {
+  test('Aether export excludes local endpoint history for older clients', () {
+    const codec = WindowsCustomProfileCodec();
+    final profile = codec.fromAetherPayload(
+      '{"protocol":"masque","endpoint":"162.159.192.1:443","endpointHistory":{"wg":{"endpoint":"162.159.193.1:2408"}}}',
+      id: 'local_history',
+      name: 'Aether',
+    );
+    final shared = codec.decode(codec.encode(profile));
+    expect(shared.payload, isNot(contains('endpointHistory')));
+    expect(shared.payload, contains('162.159.192.1:443'));
+    expect(profile.payload, contains('endpointHistory'));
+  });
+
   const codec = WindowsCustomProfileCodec();
   const parser = WindowsSubscriptionParser();
   const payload =

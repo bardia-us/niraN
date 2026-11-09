@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../feedback/feedback_screen.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/formatters.dart';
@@ -585,6 +586,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           icon: Icons.tune_rounded,
           children: [
             ListTile(
+              leading: const Icon(Icons.feedback_outlined),
+              title: Text(feedbackLabel(context)),
+              onTap: openFeedback,
+            ),
+            ListTile(
               leading: const Icon(Icons.settings_ethernet_rounded),
               title: Text(context.s('vpnInterfaceAddress')),
               subtitle: Text(settings.vpnInterfaceAddress),
@@ -1064,6 +1070,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               key: _updateDownloadsKey,
               child: _UpdateDownloadTile(controller: controller),
             ),
+            ListTile(
+              leading: const Icon(Icons.code_rounded),
+              title: const Text('GitHub · niraN'),
+              subtitle: Text(context.s('githubProjectSummary')),
+              trailing: const Icon(Icons.open_in_new_rounded),
+              onTap: () => _perform(
+                context,
+                () =>
+                    controller.openExternalUrl(Uri.parse(nirangRepositoryUrl)),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.help_outline_rounded),
+              title: Text(context.s('downloadHelp')),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => _showDownloadHelp(context, controller),
+            ),
           ],
         ),
         SettingsGroup(
@@ -1188,6 +1211,38 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
+  Future<void> _showDownloadHelp(
+    BuildContext context,
+    AppController controller,
+  ) async {
+    final open = await showNirangDialog<bool>(
+      context: context,
+      builder: (dialogContext) => NirangAlertDialog(
+        title: Text(dialogContext.s('downloadHelp')),
+        content: Text(dialogContext.s('downloadHelpBody')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text(
+              MaterialLocalizations.of(dialogContext).closeButtonLabel,
+            ),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            icon: const Icon(Icons.open_in_new_rounded),
+            label: Text(dialogContext.s('viewRelease')),
+          ),
+        ],
+      ),
+    );
+    if (open == true && context.mounted) {
+      await _perform(
+        context,
+        () => controller.openExternalUrl(Uri.parse(nirangLatestReleaseUrl)),
+      );
+    }
+  }
+
   Future<void> _checkForUpdates(
     BuildContext context,
     AppController controller,
@@ -1219,13 +1274,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, 'browser'),
-              child: const Text('Download with browser'),
+              child: Text(dialogContext.s('viewRelease')),
             ),
             FilledButton(
               onPressed: updateAsset?.sha256 == null
                   ? null
                   : () => Navigator.pop(dialogContext, 'inside'),
-              child: const Text('Download in niraN'),
+              child: Text(dialogContext.s('downloadInApp')),
             ),
           ],
         ),
@@ -1236,9 +1291,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       } else if (action == 'browser' && context.mounted) {
         await _perform(
           context,
-          () => controller.openExternalUrl(
-            updateAsset?.url ?? release.releaseUrl,
-          ),
+          () => controller.openExternalUrl(release.releaseUrl),
         );
       }
     } catch (_) {

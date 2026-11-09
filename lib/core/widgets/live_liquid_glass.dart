@@ -108,16 +108,17 @@ class LiveLiquidSurface extends StatelessWidget {
     // Windows/Skia cannot use ImageFilter.shader. Own the Gaussian pass here:
     // it is present before async shader loading and honours Home's blur group.
     // The upstream material draws optics only, not a second backdrop filter.
+    final sigma = blur.clamp(8, 18).toDouble();
+    final gaussian = ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma);
     return ClipRRect(
       borderRadius: BorderRadius.circular(radius),
       child: BackdropFilter.grouped(
-        filter: ui.ImageFilter.compose(
-          outer: ui.ColorFilter.matrix(_saturationMatrix(saturation)),
-          inner: ui.ImageFilter.blur(
-            sigmaX: blur.clamp(8, 18),
-            sigmaY: blur.clamp(8, 18),
-          ),
-        ),
+        filter: saturation == 1
+            ? gaussian
+            : ui.ImageFilter.compose(
+                outer: ui.ColorFilter.matrix(_saturationMatrix(saturation)),
+                inner: gaussian,
+              ),
         blendMode: ui.BlendMode.srcOver,
         child: material,
       ),

@@ -71,6 +71,14 @@ final class WindowsCustomProfileCodec {
   String encode(WindowsCustomProfile profile) {
     // Revalidate at the export boundary; the payload is never reconstructed.
     final json = fromPrivateJson(profile.toPrivateJson()).toPrivateJson();
+    if (profile.kind == 'aether') {
+      final values = WindowsAetherOptions.parse(profile.payload).toJson();
+      if (values.containsKey('endpointHistory')) {
+        // Local editor memory is not a connection setting for older clients.
+        values.remove('endpointHistory');
+        json['payload'] = jsonEncode(values);
+      }
+    }
     final bytes = utf8.encode(jsonEncode(json));
     if (bytes.length > maxEnvelopeBytes) {
       throw const FormatException('Custom profile envelope is too large');

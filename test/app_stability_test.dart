@@ -72,6 +72,7 @@ class _FakeAppController extends AppController {
   int settingsUpdates = 0;
   int logRefreshes = 0;
   int restartRequests = 0;
+  int disconnectRequests = 0;
   int ipRefreshRequests = 0;
 
   @override
@@ -144,6 +145,11 @@ class _FakeAppController extends AppController {
     state = AsyncData(
       current.copyWith(settings: current.settings.withUpdates(values)),
     );
+  }
+
+  @override
+  Future<void> disconnect() async {
+    disconnectRequests++;
   }
 
   @override
@@ -229,6 +235,46 @@ class _PerformancePromptController extends AppController {
 }
 
 void main() {
+  testWidgets(
+    'Home displays the Aether endpoint reported by the running core',
+    (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appControllerProvider.overrideWith(
+              () => _FakeAppController(
+                initialServers: const [
+                  ServerInfo(
+                    id: 'a',
+                    name: 'Aether',
+                    country: '',
+                    protocol: 'AETHER',
+                    transport: '',
+                    security: '',
+                    port: 0,
+                    selected: true,
+                    status: 'idle',
+                    profileKind: 'aether',
+                    aetherProtocol: 'masque',
+                  ),
+                ],
+                connection: const ConnectionInfo(
+                  state: 'connected',
+                  serverId: 'a',
+                  aetherEndpoint: '162.159.192.1:443',
+                ),
+              ),
+            ),
+          ],
+          child: const NirangApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Endpoint: 162.159.192.1:443'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('startup raster callback is disposed safely after readiness', (
     tester,
   ) async {
@@ -806,6 +852,35 @@ void main() {
     expect(find.text('Amsterdam'), findsOneWidget);
     final ipText = tester.widget<Text>(find.text('(NL) 213.165.41.160'));
     expect(ipText.overflow, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Home exposes working cancellation during switching', (
+    tester,
+  ) async {
+    late _FakeAppController controller;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appControllerProvider.overrideWith(
+            () => controller = _FakeAppController(
+              connection: const ConnectionInfo(
+                state: 'switching',
+                serverId: 'a',
+              ),
+            ),
+          ),
+        ],
+        child: const NirangApp(),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    final cancel = find.byKey(const Key('cancel-connection'));
+    expect(cancel, findsOneWidget);
+    await tester.tap(cancel);
+    await tester.pump();
+    expect(controller.disconnectRequests, 1);
     expect(tester.takeException(), isNull);
   });
 

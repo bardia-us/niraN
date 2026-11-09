@@ -8,6 +8,59 @@ import 'package:niran/platform/windows/aether/windows_aether_session.dart';
 import 'package:niran/platform/windows/aether/windows_aether_job.dart';
 
 void main() {
+  test(
+    'endpoint history validates protocol roles and cannot inject core flags',
+    () {
+      final value = WindowsAetherOptions.fromJson({
+        'protocol': 'wg',
+        'endpointHistory': {
+          'masque': {'endpoint': '162.159.192.1:443'},
+          'wg': {'endpoint': '162.159.193.1:2408'},
+        },
+      });
+      expect(value.toJson()['endpointHistory'], contains('wg'));
+      expect(
+        () => WindowsAetherOptions.fromJson({
+          'endpointHistory': {
+            'wg': {'config': 'private'},
+          },
+        }),
+        throwsFormatException,
+      );
+      expect(
+        () => WindowsAetherOptions.fromJson({
+          'endpointHistory': {
+            'wg': {'outerEndpoint': '1.1.1.1:443'},
+          },
+        }),
+        throwsFormatException,
+      );
+    },
+  );
+
+  test(
+    'local readiness does not require working upstream or SOCKS greeting',
+    () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final accepted = <Socket>[];
+      final subscription = server.listen(accepted.add);
+      try {
+        expect(
+          await WindowsAetherSession.localListenerReady(
+            server.port,
+          ).timeout(const Duration(seconds: 1)),
+          true,
+        );
+      } finally {
+        for (final socket in accepted) {
+          socket.destroy();
+        }
+        await subscription.cancel();
+        await server.close();
+      }
+    },
+  );
+
   WindowsAetherOptions options(Map<String, dynamic> value) =>
       WindowsAetherOptions.fromJson(value);
   test('five modes preserve core protocol, hop identities and scan flags', () {

@@ -2,6 +2,8 @@ import 'dart:io';
 
 import '../startup_ui_readiness.dart';
 import '../../platform/windows/windows_platform_backend.dart';
+import '../../platform/windows/windows_remote_access.dart';
+import '../../platform/windows/windows_device_registration.dart';
 import 'method_channel_backend.dart';
 import 'platform_backend.dart';
 
@@ -11,6 +13,12 @@ import 'platform_backend.dart';
 /// directly. Platform selection happens once behind this facade.
 class NirangNative {
   NirangNative._();
+
+  static Future<String> feedbackAppVersion() =>
+      WindowsDeviceRegistrationInfoProvider().readAppVersion();
+
+  static Future<void> submitFeedback(Map<String, Object?> report) =>
+      windowsRemoteAccess.submitFeedback(report);
 
   static final startupUiReadiness = StartupUiReadiness();
   static final NiranPlatformBackend _backend = Platform.isWindows
@@ -37,6 +45,17 @@ class NirangNative {
       );
     }
     throw UnsupportedError('Independent Aether scanning is unavailable');
+  }
+
+  static Future<Map<dynamic, dynamic>> getAetherEndpointSuggestion(
+    Map<String, Object?> values,
+  ) async {
+    final backend = _backend;
+    if (backend is NiranAetherSuggestionBackend) {
+      return (backend as NiranAetherSuggestionBackend)
+          .getAetherEndpointSuggestion(values);
+    }
+    return {'available': false};
   }
 
   static Future<Map<dynamic, dynamic>> getAetherProfile(String id) =>
@@ -73,6 +92,20 @@ class NirangNative {
       _backend.deleteServer(id);
   static Future<Map<dynamic, dynamic>> restoreDeletedServers() =>
       _backend.restoreDeletedServers();
+  static Future<Map<String, Object?>> diagnoseConnection({String? requestId}) {
+    final backend = _backend;
+    return backend is WindowsPlatformBackend
+        ? backend.diagnoseConnection(requestId: requestId)
+        : Future.value(const <String, Object?>{'rows': []});
+  }
+
+  static Future<void> cancelConnectionDiagnosis({String? requestId}) async {
+    final backend = _backend;
+    if (backend is WindowsPlatformBackend) {
+      backend.cancelConnectionDiagnosis(requestId: requestId);
+    }
+  }
+
   static Future<void> connect(String? id) => _backend.connect(id);
   static Future<void> disconnect() => _backend.disconnect();
   static Future<void> setSystemProxy() => _backend.setSystemProxy();
@@ -92,10 +125,12 @@ class NirangNative {
   static Future<void> openExternalUrl(String url) =>
       _backend.openExternalUrl(url);
   static Future<void> exitApplication() => _backend.exitApplication();
-  static Future<void> restartApplication() {
+  static Future<void> restartApplication({bool asAdministrator = false}) {
     final backend = _backend;
     if (backend is NiranRestartableBackend) {
-      return (backend as NiranRestartableBackend).restartApplication();
+      return (backend as NiranRestartableBackend).restartApplication(
+        asAdministrator: asAdministrator,
+      );
     }
     throw UnsupportedError(
       'Application restart is not supported on this platform',

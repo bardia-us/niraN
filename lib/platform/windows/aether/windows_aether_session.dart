@@ -54,9 +54,14 @@ class WindowsAetherSession {
   WindowsAetherSession({
     required this.executablePath,
     required this.stateDirectory,
+    this.onEndpointSelected,
   });
   final String executablePath;
   final String stateDirectory;
+  final void Function(WindowsAetherScanResult)? onEndpointSelected;
+  WindowsAetherScanResult? selectedPath;
+  String? _activeProtocol;
+
   Process? _process;
   WindowsAetherJob? _job;
   RandomAccessFile? _lock;
@@ -300,6 +305,14 @@ class WindowsAetherSession {
       stream.transform(utf8.decoder).transform(const LineSplitter()).listen((
         line,
       ) {
+        final protocol = _activeProtocol;
+        if (protocol != null && identical(_process, process)) {
+          final path = WindowsAetherScanResult.parse(protocol, line);
+          if (path != null) {
+            selectedPath = path;
+            onEndpointSelected?.call(path);
+          }
+        }
         if (!_lines.isClosed) _lines.add(line);
       }, onError: (Object _) {});
     }
@@ -405,6 +418,8 @@ class WindowsAetherSession {
   }) async {
     final generation = _generation;
     await _begin();
+    _activeProtocol = null;
+    selectedPath = null;
     try {
       final profile = await _profile(profileId, generation);
       final active = options.psiphon == 'only'
@@ -423,6 +438,7 @@ class WindowsAetherSession {
         );
         await reservation.close();
       }
+      if (options.psiphon != 'only') _activeProtocol = options.protocol;
       await _launch(
         WindowsAetherArguments.build(options, port),
         active,
@@ -436,8 +452,11 @@ class WindowsAetherSession {
         if (_process == null || _lastExitCode != null) {
           throw StateError('Aether stopped before readiness');
         }
-        if (await _socksReady(port)) {
+        if (await localListenerReady(port)) {
           _check(generation);
+          if (_process == null || _lastExitCode != null) {
+            throw StateError('Aether stopped before readiness');
+          }
           _socksPort = port;
           return;
         }
@@ -450,6 +469,27 @@ class WindowsAetherSession {
       rethrow;
     } finally {
       _finish();
+    }
+  }
+
+  // The native core holds this listener before tunnel discovery. A SOCKS
+  // greeting can wait for internet; it is not a local process-readiness check.
+  // scan() still requires actual SOCKS readiness to validate a network path.
+  static Future<bool> localListenerReady(int port) async {
+    Socket? socket;
+    try {
+      socket = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        port,
+        timeout: const Duration(milliseconds: 300),
+      );
+      return true;
+    } on SocketException {
+      return false;
+    } on TimeoutException {
+      return false;
+    } finally {
+      socket?.destroy();
     }
   }
 

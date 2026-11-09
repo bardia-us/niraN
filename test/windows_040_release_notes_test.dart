@@ -3,6 +3,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:niran/core/update_checker.dart';
 
 void main() {
+  testWidgets('bundled 0.4.2 notes are bilingual and offline', (tester) async {
+    final notes = await HttpOverrides.runZoned(
+      () => loadBundledReleaseNotes('0.4.2+24'),
+      createHttpClient: (_) => throw StateError('Notes must work offline'),
+    );
+    expect(notes.forLanguage('en'), contains('Private feedback'));
+    expect(notes.forLanguage('fa'), contains('بازخورد خصوصی'));
+  });
+
   testWidgets(
     'local 0.4.0 notes are bilingual without requiring a published release',
     (tester) async {

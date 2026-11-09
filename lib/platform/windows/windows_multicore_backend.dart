@@ -1,16 +1,94 @@
 part of 'windows_platform_backend.dart';
 
 extension _WindowsMulticoreBackend on WindowsPlatformBackend {
+  Future<({String kind, String token})?> _readAetherNetwork() async {
+    try {
+      final state = await readWindowsNetworkState(
+        _host,
+      ).timeout(const Duration(seconds: 2));
+      final kind = state['aetherNetworkKind'];
+      final token = state['aetherNetworkToken'];
+      if (kind is String &&
+          const {'wifi', 'mobile', 'ethernet'}.contains(kind) &&
+          token is String &&
+          token.isNotEmpty) {
+        return (kind: kind, token: token);
+      }
+    } on Object {
+      // A suggestion requires a usable underlying network category.
+    }
+    return null;
+  }
+
+  bool _isActiveAetherPath(WindowsServerRecord server, int epoch) =>
+      epoch == _connectionEpoch &&
+      _connection['serverId'] == server.id &&
+      _connection['state'] == 'connected' &&
+      _aetherSession?.socksPort != null;
+
+  Future<void> _recordAetherEndpoint(
+    WindowsServerRecord server,
+    int epoch,
+    WindowsAetherScanResult path,
+    Future<({String kind, String token})?> expectedNetwork,
+  ) async {
+    if (!_isActiveAetherPath(server, epoch)) return;
+    try {
+      final expected = await expectedNetwork;
+      if (expected == null ||
+          expected != await _readAetherNetwork() ||
+          !_isActiveAetherPath(server, epoch) ||
+          !identical(path, _aetherSession?.selectedPath)) {
+        return;
+      }
+      final options = WindowsAetherOptions.parse(server.customProfile!.payload);
+      await _aetherEndpointMemory.record(options, expected.kind, path);
+    } on Object {
+      _log('warning', 'Aether endpoint history could not be updated');
+    }
+  }
+
+  Future<int> _measureActiveAetherDelay(
+    WindowsServerRecord server, {
+    Duration? timeout,
+  }) async {
+    final epoch = _connectionEpoch;
+    final generation = _pingGeneration;
+    if (!_isActiveAetherPath(server, epoch)) return -1;
+    final path = _aetherSession?.selectedPath;
+    final target = Uri.tryParse('${_settings['realDelayUrl'] ?? ''}');
+    final network = path != null && target?.scheme == 'https'
+        ? _readAetherNetwork()
+        : null;
+    final delay = await _measureRealDelay(
+      _localHttpPort,
+      trace: true,
+      timeoutOverride: timeout,
+      exactSuccess: true,
+      cancelled: _pingCancellation.future,
+    );
+    if (generation != _pingGeneration || !_isActiveAetherPath(server, epoch)) {
+      return -1;
+    }
+    if (delay > 0 && path != null && network != null) {
+      unawaited(_recordAetherEndpoint(server, epoch, path, network));
+    }
+    return delay;
+  }
+
   File get _localAetherFile =>
       File('${_dataDirectory.path}/aether-profiles.json');
   String get _aetherExecutable =>
       '${File(Platform.resolvedExecutable).parent.path}/aether/aether.exe';
-  WindowsAetherSession _newAetherSession({bool probe = false}) =>
-      WindowsAetherSession(
-        executablePath: _aetherExecutable,
-        stateDirectory:
-            '${_dataDirectory.path}/aether/${probe ? 'probes' : 'sessions'}',
-      );
+  WindowsAetherSession _newAetherSession({
+    bool probe = false,
+    void Function(WindowsAetherScanResult)? onEndpointSelected,
+  }) => WindowsAetherSession(
+    executablePath: _aetherExecutable,
+    onEndpointSelected: onEndpointSelected,
+    stateDirectory:
+        '${_dataDirectory.path}/aether/${probe ? 'probes' : 'sessions'}',
+  );
   WindowsServerRecord _customRecord(WindowsCustomProfile p) =>
       WindowsServerRecord(
         id: 'custom_${p.id}',
@@ -25,36 +103,44 @@ extension _WindowsMulticoreBackend on WindowsPlatformBackend {
         parameters: const {},
         customProfile: p,
       );
+  List<WindowsServerRecord> _builtInAetherProfiles({bool legacy = false}) {
+    final options = {
+      'protocol': legacy ? 'wg-over-masque' : 'masque',
+      'scan': 'balanced',
+      'ipFamily': 'v4',
+      'carrier': 'h2',
+      if (legacy) 'outerEndpoint': '162.159.199.65:443',
+      'psiphonMode': 'auto',
+      'psiphonRegion': '',
+    };
+    const codec = WindowsCustomProfileCodec();
+    WindowsServerRecord record(
+      String id,
+      String name,
+      Map<String, Object?> values,
+    ) => _customRecord(
+      codec.fromAetherPayload(jsonEncode(values), id: id, name: name),
+    );
+    return [
+      record('local_builtin_psiphon', 'Aether · Psiphon', {
+        ...options,
+        'psiphon': 'chain',
+      }),
+      record('local_builtin_plain', 'Aether', {...options, 'psiphon': 'off'}),
+      if (!legacy)
+        record('local_builtin_wireguard', 'WireGuard', {
+          'protocol': 'wg',
+          'carrier': 'udp',
+          'psiphon': 'off',
+        }),
+    ];
+  }
+
   Future<void> _loadLocalAether() async {
     await _recoverAtomicFile(_localAetherFile);
     if (!await _localAetherFile.exists()) {
       if (!await File(_aetherExecutable).exists()) return;
-      final options = {
-        'protocol': 'wg-over-masque',
-        'scan': 'balanced',
-        'ipFamily': 'v4',
-        'carrier': 'h2',
-        'outerEndpoint': '162.159.199.65:443',
-        'psiphonMode': 'auto',
-        'psiphonRegion': '',
-      };
-      final codec = const WindowsCustomProfileCodec();
-      final defaults = [
-        _customRecord(
-          codec.fromAetherPayload(
-            jsonEncode({...options, 'psiphon': 'chain'}),
-            id: 'local_builtin_psiphon',
-            name: 'Aether · Psiphon',
-          ),
-        ),
-        _customRecord(
-          codec.fromAetherPayload(
-            jsonEncode({...options, 'psiphon': 'off'}),
-            id: 'local_builtin_plain',
-            name: 'Aether',
-          ),
-        ),
-      ];
+      final defaults = _builtInAetherProfiles();
       _localAetherIds.addAll(defaults.map((s) => s.id));
       _servers = [..._servers, ...defaults];
       try {
@@ -95,6 +181,36 @@ extension _WindowsMulticoreBackend on WindowsPlatformBackend {
         ..._servers.where((s) => !_localAetherIds.contains(s.id)),
         ...records,
       ];
+      if (stored['builtinsRevision'] != 2) {
+        final previous = _servers;
+        final defaults = _builtInAetherProfiles();
+        final legacy = {
+          for (final record in _builtInAetherProfiles(legacy: true))
+            record.id: record.customProfile!,
+        };
+        final replacements = {for (final record in defaults) record.id: record};
+        final wireguard = defaults.last;
+        final addWireguard =
+            records.length < 100 && !_localAetherIds.contains(wireguard.id);
+        _servers = [
+          for (final server in previous)
+            if (legacy[server.id] case final original?
+                when server.customProfile?.sameContent(original) == true)
+              replacements[server.id]!
+            else
+              server,
+          if (addWireguard) wireguard,
+        ];
+        if (addWireguard) _localAetherIds.add(wireguard.id);
+        try {
+          await _persistLocalAether();
+        } on Object {
+          _servers = previous;
+          if (addWireguard) _localAetherIds.remove(wireguard.id);
+          _localAetherPresetRevision = 1;
+          _log('warning', 'Default Aether update could not be saved');
+        }
+      }
     } on Object {
       _localAetherLoadFailure = true;
       _log(
@@ -116,6 +232,7 @@ extension _WindowsMulticoreBackend on WindowsPlatformBackend {
         .toList();
     await _writeJson(_localAetherFile, {
       'format': 'dpapi-v1',
+      'builtinsRevision': _localAetherPresetRevision,
       'payload': await _host.protectData(jsonEncode(profiles)),
     });
   }
@@ -129,6 +246,10 @@ extension _WindowsMulticoreBackend on WindowsPlatformBackend {
       'name': p.name,
       'values': WindowsAetherOptions.parse(p.payload).toJson(),
       'origin': _localAetherIds.contains(id) ? 'local' : 'subscription',
+      if (_connection['state'] == 'connected' &&
+          _connection['serverId'] == id &&
+          _aetherSession?.selectedPath != null)
+        'activePath': _aetherSession!.selectedPath!.toJson(),
     };
   }
 
@@ -174,9 +295,8 @@ extension _WindowsMulticoreBackend on WindowsPlatformBackend {
     final changed =
         previous != null && previous.customProfile!.payload != profile.payload;
     _servers = [
-      for (final s in _servers)
-        if (s.id != record.id) s,
-      record,
+      for (final s in _servers) s.id == record.id ? record : s,
+      if (previous == null) record,
     ];
     _localAetherIds.add(record.id);
     try {
@@ -362,7 +482,20 @@ extension _WindowsMulticoreBackend on WindowsPlatformBackend {
         : null;
     late String config;
     if (profile.kind == 'aether') {
-      final session = _newAetherSession();
+      final session = _newAetherSession(
+        onEndpointSelected: (path) {
+          if (epoch != _connectionEpoch ||
+              _connection['serverId'] != server.id) {
+            return;
+          }
+          _connection = {
+            ..._connection,
+            'aetherEndpoint': path.endpoint,
+            'aetherInnerEndpoint': path.innerEndpoint,
+          };
+          _emit('connectionState', _connection);
+        },
+      );
       _aetherSession = session;
       final upstream = (await _reserveTestPorts(1)).single;
       await session.start(
@@ -414,6 +547,7 @@ extension _WindowsMulticoreBackend on WindowsPlatformBackend {
     }
     await _xrayConfigFile.parent.create(recursive: true);
     await _xrayConfigFile.writeAsString(config, flush: true);
+    check();
     if (_activeCore == WindowsProxyCore.singBox) {
       _singBoxProxyMayExist = true;
       await _host.startSingBox(_xrayConfigFile.path);
@@ -463,7 +597,7 @@ extension _WindowsMulticoreBackend on WindowsPlatformBackend {
     if (generation != _pingGeneration) return;
     server
       ..pingMs = value > 0 ? value : null
-      ..pingStatus = value > 0 ? 'success' : 'timeout';
+      ..pingStatus = windowsDelayStatus(value);
     _emitPing(server);
   }
 
@@ -480,7 +614,9 @@ extension _WindowsMulticoreBackend on WindowsPlatformBackend {
       // WARP/Psiphon session here changes the path and may contend for identity.
       if (_connection['state'] == 'connected' &&
           _connection['serverId'] == server.id) {
-        return await _measureRealDelay(_localHttpPort, trace: true);
+        return await (server.customProfile?.kind == 'aether'
+            ? _measureActiveAetherDelay(server)
+            : _measureRealDelay(_localHttpPort, trace: true));
       }
       final ports = await _reserveTestPorts(3);
       final profile = server.customProfile!;

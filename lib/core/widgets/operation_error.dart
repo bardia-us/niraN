@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../localization/app_strings.dart';
+import '../platform/nirang_native.dart';
 import '../registration/device_registration.dart';
 import 'glass_dialog.dart';
 
@@ -15,20 +16,37 @@ bool isTunPrivilegeError(Object error) =>
 Future<void> showOperationError(BuildContext context, Object error) async {
   if (!context.mounted) return;
   if (isTunPrivilegeError(error)) {
-    await showNirangDialog<void>(
+    final restart = await showNirangDialog<bool>(
       context: context,
       builder: (dialogContext) => NirangAlertDialog(
         icon: const Icon(Icons.admin_panel_settings_outlined),
         title: Text(context.s('administratorRequiredTitle')),
         content: Text(context.s('administratorRequiredMessage')),
         actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(context.s('cancel')),
+          ),
           FilledButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('OK'),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(context.s('restartAsAdministrator')),
           ),
         ],
       ),
     );
+    if (restart == true && context.mounted) {
+      try {
+        await NirangNative.restartApplication(asAdministrator: true);
+      } catch (restartError) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(friendlyErrorMessage(context, restartError)),
+            ),
+          );
+        }
+      }
+    }
     return;
   }
   ScaffoldMessenger.of(context).showSnackBar(
@@ -53,6 +71,12 @@ String friendlyErrorMessage(BuildContext context, Object error) {
     return message(
       'The server could not be reached. Check your connection, try another network, or turn on a VPN and retry.',
       'سرور در دسترس نیست. اینترنت یا شبکهٔ دیگری را امتحان کنید؛ در صورت محدودیت، VPN را روشن کرده و دوباره تلاش کنید.',
+    );
+  }
+  if (error is FileSystemException) {
+    return message(
+      'Local files could not be read or saved. Check free space and file access.',
+      'خواندن یا ذخیرهٔ فایل محلی انجام نشد. فضای دیسک و دسترسی فایل را بررسی کنید.',
     );
   }
   if (error is HttpException) {
@@ -144,6 +168,22 @@ String friendlyErrorMessage(BuildContext context, Object error) {
       'tun_startup' => message(
         'TUN could not become ready. Check its DNS, MTU and network settings.',
         'TUN آماده نشد. تنظیمات DNS، MTU و شبکه را بررسی کنید.',
+      ),
+      'port_in_use' => message(
+        'A local proxy port is in use. Close the other proxy app or change the local ports in Settings.',
+        'پورت محلی در اشغال است. برنامهٔ پروکسی دیگر را ببندید یا پورت‌های محلی را در تنظیمات عوض کنید.',
+      ),
+      'core_version' => message(
+        'Could not verify the bundled Core. Try Retry Core or see Logs for details.',
+        'بررسی هستهٔ همراه برنامه انجام نشد. راه‌اندازی هسته را دوباره امتحان کنید یا جزئیات را در لاگ‌ها ببینید.',
+      ),
+      'core_version_mismatch' => message(
+        'The bundled Core version is incorrect. Reinstall the complete niraN package.',
+        'نسخهٔ هستهٔ همراه برنامه سازگار نیست. بستهٔ کامل niraN را دوباره نصب کنید.',
+      ),
+      'busy' => message(
+        'A connection operation is in progress. Wait for it to finish.',
+        'عملیات اتصال در حال انجام است. صبر کنید تا تمام شود.',
       ),
       'xray_start' => message(
         'The connection could not start. Check the selected server and settings.',

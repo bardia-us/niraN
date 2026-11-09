@@ -120,6 +120,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
   if (message == niran::WindowsBackendBridge::kExitApplicationMessage) {
     restart_requested_ = wparam != 0;
+    restart_as_administrator_ = wparam == 2;
     SaveWindowBounds(hwnd);
     exit_requested_ = true;
     if (windows_backend_) windows_backend_->Shutdown();

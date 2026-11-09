@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:niran/core/ui_lag_capture.dart';
 import 'package:niran/core/widgets/detail_page_header.dart';
 import 'package:niran/core/widgets/glass_surface.dart';
 import 'package:niran/features/vpn/app_controller.dart';
@@ -24,6 +25,30 @@ Widget _app(
 );
 
 void main() {
+  testWidgets('ready report banner works above the navigator', (tester) async {
+    final capture = UiLagCapture.instance;
+    capture.showReadyBanner = true;
+    addTearDown(capture.dismissBanner);
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigator,
+        builder: (context, child) => UiLagCaptureOverlay(
+          onOpenReport: () => navigator.currentState!.pushNamed('/report'),
+          child: child!,
+        ),
+        routes: {'/report': (_) => const Scaffold(body: Text('Report page'))},
+        home: const Scaffold(),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('View report'));
+    await tester.pumpAndSettle();
+    expect(find.text('Report page'), findsOneWidget);
+    expect(find.text('UI report ready'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
   for (final brightness in Brightness.values) {
     for (final menu in [false, true]) {
       testWidgets(

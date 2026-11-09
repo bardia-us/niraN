@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 
 abstract interface class WindowsRestartHostApi {
-  Future<void> restartApplication();
+  Future<void> restartApplication({bool asAdministrator = false});
 }
 
 abstract interface class WindowsNetworkStateHostApi {
@@ -94,8 +94,8 @@ final class MethodChannelWindowsNativeHost
   @override
   Future<void> exitApplication() => _channel.invokeMethod('exitApplication');
   @override
-  Future<void> restartApplication() =>
-      _channel.invokeMethod('restartApplication');
+  Future<void> restartApplication({bool asAdministrator = false}) => _channel
+      .invokeMethod('restartApplication', {'asAdministrator': asAdministrator});
 
   @override
   Future<void> validateTunPrerequisites() =>

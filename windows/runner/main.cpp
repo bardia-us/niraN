@@ -18,6 +18,21 @@ namespace {
 constexpr wchar_t kWindowStateKey[] = L"Software\\niraN\\Window";
 constexpr wchar_t kInstanceMutex[] = L"Local\\niraN-bardia-us-v0";
 
+const wchar_t* WindowTitle() {
+  HANDLE token = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+    return L"niraN (Privilege unknown)";
+  }
+  TOKEN_ELEVATION elevation{};
+  DWORD size = 0;
+  const BOOL queried = GetTokenInformation(
+      token, TokenElevation, &elevation, sizeof(elevation), &size);
+  CloseHandle(token);
+  if (!queried) return L"niraN (Privilege unknown)";
+  return elevation.TokenIsElevated ? L"niraN (Administrator)"
+                                   : L"niraN (Standard mode)";
+}
+
 std::wstring CurrentExecutablePath() {
   std::wstring path(32768, L'\0');
   const DWORD length = GetModuleFileNameW(
@@ -174,7 +189,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1180, 760);
-  if (!window.Create(L"niraN", origin, size)) {
+  if (!window.Create(WindowTitle(), origin, size)) {
     return EXIT_FAILURE;
   }
   ApplySavedWindowBounds(window.GetHandle());
@@ -197,9 +212,19 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     niran::TraceNativeStartup("restart_launch_requested");
     const std::wstring executable = CurrentExecutablePath();
     const std::wstring directory = executable.substr(0, executable.find_last_of(L"\\/"));
-    const auto launched = ShellExecuteW(nullptr, L"open", executable.c_str(),
-        nullptr, directory.c_str(), SW_SHOWNORMAL);
-    if (reinterpret_cast<INT_PTR>(launched) <= 32) {
+    SHELLEXECUTEINFOW launch = {sizeof(launch)};
+    launch.fMask = SEE_MASK_FLAG_NO_UI;
+    launch.lpVerb = window.RestartAsAdministrator() ? L"runas" : L"open";
+    launch.lpFile = executable.c_str();
+    launch.lpDirectory = directory.c_str();
+    launch.nShow = SW_SHOWNORMAL;
+    BOOL launched = ShellExecuteExW(&launch);
+    if (!launched && window.RestartAsAdministrator() &&
+        GetLastError() == ERROR_CANCELLED) {
+      launch.lpVerb = L"open";
+      launched = ShellExecuteExW(&launch);
+    }
+    if (!launched) {
       MessageBoxW(nullptr, L"The mode was saved, but niraN could not restart. Open niraN again.",
           L"niraN", MB_OK | MB_ICONWARNING);
     }

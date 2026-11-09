@@ -774,15 +774,14 @@ class _Latency extends StatelessWidget {
         style: TextStyle(color: Theme.of(context).colorScheme.primary),
       );
     }
-    if (server.status == 'timeout') {
+    if (const {
+      'timeout',
+      'failed',
+      'latencyEof',
+      'latencyTls',
+    }.contains(server.status)) {
       return Text(
-        context.s('timeout'),
-        style: TextStyle(color: Theme.of(context).colorScheme.error),
-      );
-    }
-    if (server.status == 'failed') {
-      return Text(
-        context.s('failed'),
+        context.s(server.status),
         style: TextStyle(color: Theme.of(context).colorScheme.error),
       );
     }

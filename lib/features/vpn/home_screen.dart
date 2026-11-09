@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../core/widgets/replay_usage_bar.dart';
+import '../../core/widgets/usage_help_dialog.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
@@ -14,6 +15,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/widgets/glass_surface.dart';
 import '../../core/widgets/clay_surface.dart';
 import '../../core/widgets/glass_dialog.dart';
+import '../../core/widgets/windows_connection_diagnostics_dialog.dart';
 import '../../core/widgets/glass_menu.dart';
 import '../../core/widgets/server_name_label.dart';
 import '../../core/widgets/interactive_depth.dart';
@@ -86,25 +88,23 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       appControllerProvider.select((value) {
         final app = value.asData?.value;
         return (
-          servers: app?.servers ?? const <ServerInfo>[],
+          selectedServer: app?.selectedServer,
           connection: app?.connection ?? const ConnectionInfo(),
           usage: app?.usage ?? const SubscriptionUsage(),
           configured: app?.subscriptionConfigured ?? false,
           error: app?.subscriptionError,
           settings: app?.settings ?? const NativeSettings(),
-          logs: app?.logs ?? const <LogEntry>[],
           isPinging: app?.isPinging ?? false,
         );
       }),
     );
     final app = AppSnapshot(
-      servers: view.servers,
+      servers: [?view.selectedServer],
       connection: view.connection,
       usage: view.usage,
       subscriptionConfigured: view.configured,
       subscriptionError: view.error,
       settings: _editSettings ?? view.settings,
-      logs: view.logs,
       isPinging: view.isPinging,
     );
     final controller = ref.read(appControllerProvider.notifier);
@@ -147,6 +147,27 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (!editing) ...[
+                          InteractiveDepth(
+                            radius: 99,
+                            child: GlassSurface(
+                              radius: 99,
+                              blur: 12,
+                              child: IconButton(
+                                key: const Key('home-connection-check'),
+                                tooltip: windowsConnectionCheckTitle(context),
+                                icon: const Icon(Icons.troubleshoot_rounded),
+                                onPressed: () => showNirangDialog<void>(
+                                  context: context,
+                                  builder: (_) =>
+                                      const WindowsConnectionDiagnosticsDialog(),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+
                         if (editing) ...[
                           GlassActionMenu<String>(
                             key: const Key('navigation-placement'),
@@ -264,9 +285,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             usage: app.usage,
                           ),
                           'traffic': const TrafficPanel(),
-                          'logs': HomeLogPanel(
-                            logs: app.logs,
-                            editing: editing,
+                          'logs': Consumer(
+                            builder: (context, ref, _) {
+                              final logs = ref.watch(
+                                appControllerProvider.select(
+                                  (value) =>
+                                      value.asData?.value.logs ??
+                                      const <LogEntry>[],
+                                ),
+                              );
+                              return HomeLogPanel(logs: logs, editing: editing);
+                            },
                           ),
                         },
                       ),
@@ -432,7 +461,12 @@ class _ConnectionCard extends StatelessWidget {
                           ),
                           'clearProxy': _HomeAction(
                             clay: true,
-                            selected: app.settings.systemProxyState == 'clear',
+                            selected:
+                                !app.settings.isTunEnabled &&
+                                app.settings.systemProxyState != 'niran',
+                            tooltip: app.settings.systemProxyState == 'other'
+                                ? context.s('externalSystemProxyHint')
+                                : null,
                             icon: Icons.cleaning_services_outlined,
                             label: labels['clearProxy']!,
                             onPressed: !editing && !connection.isBusy
@@ -553,6 +587,18 @@ class _ConnectionCard extends StatelessWidget {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                   ),
+                                if (selected.isAether &&
+                                    connection.serverId == selected.id &&
+                                    connection.aetherEndpoint != null)
+                                  SelectableText(
+                                    'Endpoint: ${connection.aetherEndpoint}${connection.aetherInnerEndpoint?.isNotEmpty == true ? ' → ${connection.aetherInnerEndpoint}' : ''}',
+                                    key: const ValueKey(
+                                      'aether-active-endpoint',
+                                    ),
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.bodySmall,
+                                  ),
                               ],
                             ),
                           ),
@@ -603,16 +649,23 @@ class _ConnectionCard extends StatelessWidget {
                                         : Theme.of(context).colorScheme.error,
                                 },
                                 label: context.s('ping'),
-                                value: switch (selected.status) {
+                                value: switch (connection.isBusy
+                                    ? 'testing'
+                                    : selected.status) {
                                   'testing' => context.s('testing'),
                                   'timeout' => context.s('timeout'),
                                   'failed' => context.s('failed'),
+                                  'latencyEof' => context.s('latencyEof'),
+                                  'latencyTls' => context.s('latencyTls'),
                                   _ =>
                                     selected.ping == null
                                         ? '—'
                                         : '${selected.ping} ms',
                                 },
-                                onTap: editing || app.isPinging
+                                onTap:
+                                    editing ||
+                                        app.isPinging ||
+                                        connection.isBusy
                                     ? null
                                     : () => _perform(
                                         context,
@@ -652,9 +705,18 @@ class _ConnectionAction extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (connection.isBusy) {
-      return const SizedBox.square(
-        dimension: 22,
-        child: CircularProgressIndicator(strokeWidth: 2),
+      return OutlinedButton.icon(
+        key: const Key('cancel-connection'),
+        onPressed: connection.state == 'stopping'
+            ? null
+            : () => _perform(context, controller.disconnect),
+        icon: const SizedBox.square(
+          dimension: 16,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+        label: Text(
+          context.s(connection.state == 'stopping' ? 'stopping' : 'cancel'),
+        ),
       );
     }
     if (connection.isConnected) {
@@ -819,6 +881,7 @@ class _HomeAction extends StatelessWidget {
     required this.label,
     required this.onPressed,
     this.accent,
+    this.tooltip,
     this.clay = false,
   });
   final bool selected;
@@ -826,11 +889,12 @@ class _HomeAction extends StatelessWidget {
   final String label;
   final VoidCallback? onPressed;
   final Color? accent;
+  final String? tooltip;
   final bool clay;
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return InteractiveDepth(
+    final action = InteractiveDepth(
       radius: 24,
       enabled: onPressed != null,
       hoverLift: clay ? 3 : 0,
@@ -885,6 +949,7 @@ class _HomeAction extends StatelessWidget {
         ),
       ),
     );
+    return tooltip == null ? action : Tooltip(message: tooltip!, child: action);
   }
 
   Widget _material(BuildContext context, Widget child) {
@@ -1136,6 +1201,22 @@ class _SubscriptionSection extends StatelessWidget {
   const _SubscriptionSection({required this.usage});
   final SubscriptionUsage usage;
 
+  Future<void> _showHelp(BuildContext context) async {
+    final total = usage.total;
+    final allowance = total != null && total > 0
+        ? context
+              .s('subscriptionAllowance')
+              .replaceFirst('{amount}', formatBytes(total))
+        : context.s('subscriptionPlanAllowance');
+    await showUsageHelpDialog(
+      context,
+      title: context.s('subscriptionUsage'),
+      description:
+          '${context.s('subscriptionUsageScope')} $allowance '
+          '${context.s('subscriptionUsageRenewal')}',
+    );
+  }
+
   @override
   Widget build(BuildContext context) => GlassSurface(
     radius: 24,
@@ -1176,6 +1257,15 @@ class _SubscriptionSection extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.titleSmall,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: context.s('subscriptionUsageHelp'),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => _showHelp(context),
+                          icon: const Icon(
+                            Icons.help_outline_rounded,
+                            size: 17,
                           ),
                         ),
                       ],
