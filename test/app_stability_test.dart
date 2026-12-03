@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:niran/core/localization/app_strings.dart';
 import 'package:niran/core/platform/native_models.dart';
+import 'package:niran/core/theme/app_theme.dart';
 import 'package:niran/core/widgets/glass_dialog.dart';
 import 'package:niran/core/widgets/country_flag_badge.dart';
 import 'package:niran/core/widgets/glass_surface.dart';
@@ -406,6 +409,102 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.ipRefreshRequests, 1);
     expect(controller.restartRequests, 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('server actions open from the three dots, not right click', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appControllerProvider.overrideWith(() => _FakeAppController()),
+        ],
+        child: const NirangApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Servers').last);
+    await tester.pumpAndSettle();
+    final secondary = await tester.startGesture(
+      tester.getCenter(find.text('Server A')),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await secondary.up();
+    for (var frame = 0; frame < 20; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+    }
+    await tester.pumpAndSettle();
+    expect(find.text('Delete'), findsNothing);
+
+    final menuIcon = find.descendant(
+      of: find.byKey(const ValueKey('server-menu-a')),
+      matching: find.byIcon(Icons.more_vert_rounded),
+    );
+    await tester.tap(menuIcon);
+    await tester.pumpAndSettle();
+    await pumpGlassRoute(tester, find.text('Delete'));
+    expect(find.text('Delete'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('server group collapses smoothly and retains state on remount', (
+    tester,
+  ) async {
+    final controller = _FakeAppController();
+    final container = ProviderContainer(
+      overrides: [appControllerProvider.overrideWith(() => controller)],
+    );
+    addTearDown(container.dispose);
+    Widget screen(Widget child) => UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        theme: AppTheme.light,
+        localizationsDelegates: const [AppStrings.delegate],
+        home: Scaffold(body: child),
+      ),
+    );
+    await tester.pumpWidget(screen(const ServersScreen()));
+    await tester.pumpAndSettle();
+    final row = find.byKey(const ValueKey('server-row-a'));
+    final transition = find
+        .ancestor(of: row, matching: find.byType(SizeTransition))
+        .first;
+    final header = find.byKey(
+      const ValueKey('server-group-toggle-subscription'),
+    );
+    final fullHeight = tester.getSize(transition).height;
+
+    await tester.tap(header);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.getSize(transition).height, greaterThan(0));
+    expect(tester.getSize(transition).height, lessThan(fullHeight));
+    await tester.pumpAndSettle();
+    expect(row, findsNothing);
+    expect(controller.settingsUpdates, 1);
+    expect(
+      controller.state.requireValue.settings.aetherServersCollapsed,
+      isFalse,
+    );
+
+    await tester.pumpWidget(screen(const SizedBox()));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(screen(const ServersScreen()));
+    await tester.pumpAndSettle();
+    expect(row, findsNothing);
+    await tester.tap(header);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.getSize(transition).height, greaterThan(0));
+    expect(tester.getSize(transition).height, lessThan(fullHeight));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(transition).height, closeTo(fullHeight, .01));
+    expect(controller.settingsUpdates, 2);
     expect(tester.takeException(), isNull);
   });
 

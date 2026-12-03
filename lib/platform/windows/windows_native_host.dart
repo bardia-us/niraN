@@ -31,7 +31,7 @@ abstract interface class WindowsNativeHostApi {
   Future<List<String>> drainTunFrontendLogs();
   Future<String> getSingBoxVersion();
   Future<void> startSpeedtestXray(String configPath);
-  Future<void> stopSpeedtestXray();
+  Future<void> stopSpeedtestXray({String? configPath});
   Future<Map<dynamic, dynamic>> getXrayStatus();
   Future<List<String>> drainXrayLogs();
   Future<String> getXrayVersion();
@@ -167,8 +167,8 @@ final class MethodChannelWindowsNativeHost
       _channel.invokeMethod('startSpeedtestXray', {'configPath': configPath});
 
   @override
-  Future<void> stopSpeedtestXray() =>
-      _channel.invokeMethod('stopSpeedtestXray');
+  Future<void> stopSpeedtestXray({String? configPath}) =>
+      _channel.invokeMethod('stopSpeedtestXray', {'configPath': configPath});
 
   @override
   Future<Map<dynamic, dynamic>> getXrayStatus() async =>

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'windows_server_record.dart';
 import 'windows_tls_certificate_policy.dart';
 
@@ -86,8 +88,15 @@ abstract final class WindowsCoreSelection {
     ].contains(server.security.toLowerCase())) {
       return 'security';
     }
+    if ((p['fm'] ?? '').trim().isNotEmpty) {
+      if (protocol != 'hysteria2') return 'fm';
+      try {
+        hysteria2SalamanderPassword(p);
+      } on FormatException {
+        return 'fm';
+      }
+    }
     for (final key in [
-      'fm',
       'extra',
       'pqv',
       'mldsa65Verify',
@@ -137,5 +146,34 @@ abstract final class WindowsCoreSelection {
       return 'TLS fingerprint';
     }
     return null;
+  }
+
+  /// Maps the one FinalMask we can represent without dropping options.
+  static String? hysteria2SalamanderPassword(Map<String, String> parameters) {
+    final mode = (parameters['obfs'] ?? '').trim().toLowerCase();
+    final password = parameters['obfs-password'] ?? parameters['obfsPassword'];
+    if (mode.isNotEmpty &&
+        (mode != 'salamander' || password?.isNotEmpty != true)) {
+      throw const FormatException('Unsupported Hysteria2 obfuscation');
+    }
+    final mask = (parameters['fm'] ?? '').trim();
+    if (mask.isEmpty) return mode.isEmpty ? null : password;
+
+    final decoded = jsonDecode(mask);
+    final udp = decoded is Map && decoded.length == 1 ? decoded['udp'] : null;
+    final entry = udp is List && udp.length == 1 ? udp.single : null;
+    final settings =
+        entry is Map && entry.length == 2 && entry['type'] == 'salamander'
+        ? entry['settings']
+        : null;
+    final maskPassword = settings is Map && settings.length == 1
+        ? settings['password']
+        : null;
+    if (maskPassword is! String ||
+        maskPassword.isEmpty ||
+        (mode.isNotEmpty && maskPassword != password)) {
+      throw const FormatException('Unsupported Hysteria2 FinalMask');
+    }
+    return maskPassword;
   }
 }

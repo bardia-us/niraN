@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:niran/platform/windows/aether/windows_aether_arguments.dart';
+import 'package:niran/platform/windows/aether/windows_aether_options.dart';
 import 'package:niran/platform/windows/windows_platform_backend.dart';
 import 'package:niran/platform/windows/windows_native_host.dart';
 
@@ -21,6 +23,17 @@ class _Host implements WindowsNativeHostApi {
 }
 
 void main() {
+  test('legacy Aether exit rules are ignored and never reach the core', () {
+    final options = WindowsAetherOptions.fromJson({
+      'protocol': 'masque',
+      'exitLocation': 'DE,SE',
+      'masqueSni': 'example.com',
+    });
+    expect(options.toJson().containsKey('exitLocation'), false);
+    final args = WindowsAetherArguments.build(options, 10808);
+    expect(args, isNot(contains('--exit-loc')));
+    expect(args[args.indexOf('--masque-sni') + 1], 'example.com');
+  });
   test(
     'safe Aether metadata includes actual protocol and configured Psiphon country',
     () async {

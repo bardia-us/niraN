@@ -28,22 +28,76 @@ class ServersScreen extends ConsumerStatefulWidget {
   ConsumerState<ServersScreen> createState() => _ServersScreenState();
 }
 
-class _ServersScreenState extends ConsumerState<ServersScreen> {
+class _ServersScreenState extends ConsumerState<ServersScreen>
+    with TickerProviderStateMixin {
+  static const _collapseKeys = {
+    'subscription': 'subscriptionServersCollapsed',
+    'aether': 'aetherServersCollapsed',
+  };
+  final _groupMotion = <String, AnimationController>{};
   final Set<String> _removing = {};
   String? _dragGroup;
   final _aetherHeader = GlobalKey();
-  final Set<String> _collapsed = {};
   String _t(String en, String fa) =>
       Localizations.localeOf(context).languageCode == 'fa' ? fa : en;
   final ScrollController _scroll = ScrollController(debugLabel: 'servers');
   @override
+  void initState() {
+    super.initState();
+    final settings = ref.read(appControllerProvider).asData?.value.settings;
+    for (final (group, collapsed) in [
+      ('subscription', settings?.subscriptionServersCollapsed ?? false),
+      ('aether', settings?.aetherServersCollapsed ?? false),
+    ]) {
+      _groupMotion[group] =
+          AnimationController(
+            vsync: this,
+            value: collapsed ? 0 : 1,
+            duration: const Duration(milliseconds: 240),
+            reverseDuration: const Duration(milliseconds: 200),
+          )..addStatusListener((status) {
+            if (status == AnimationStatus.dismissed) setState(() {});
+          });
+    }
+  }
+
+  @override
   void dispose() {
+    for (final motion in _groupMotion.values) {
+      motion.dispose();
+    }
     _scroll.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final settingsProvider = appControllerProvider.select(
+      (value) => (
+        value.asData?.value.settings.subscriptionServersCollapsed ?? false,
+        value.asData?.value.settings.aetherServersCollapsed ?? false,
+      ),
+    );
+    final (subscriptionCollapsed, aetherCollapsed) = ref.watch(
+      settingsProvider,
+    );
+    ref.listen(settingsProvider, (previous, next) {
+      final reduced = MediaQuery.disableAnimationsOf(context);
+      for (final (group, wasCollapsed, nowCollapsed) in [
+        ('subscription', previous?.$1, next.$1),
+        ('aether', previous?.$2, next.$2),
+      ]) {
+        if (wasCollapsed == nowCollapsed) continue;
+        final motion = _groupMotion[group]!;
+        if (reduced) {
+          motion.value = nowCollapsed ? 0 : 1;
+        } else if (nowCollapsed) {
+          motion.animateBack(0, curve: Curves.easeInOutCubic);
+        } else {
+          motion.animateTo(1, curve: Curves.easeInOutCubic);
+        }
+      }
+    });
     final view = ref.watch(
       appControllerProvider.select((value) {
         final app = value.asData?.value;
@@ -66,10 +120,14 @@ class _ServersScreenState extends ConsumerState<ServersScreen> {
       'subscription': app.servers.where((s) => !s.isAether).toList(),
       'aether': app.servers.where((s) => s.isAether).toList(),
     };
+    final collapsed = {
+      'subscription': subscriptionCollapsed,
+      'aether': aetherCollapsed,
+    };
     final entries = <(String, ServerInfo?)>[
       for (final group in groups.entries) ...[
         (group.key, null),
-        if (!_collapsed.contains(group.key))
+        if (!collapsed[group.key]! || !_groupMotion[group.key]!.isDismissed)
           for (final server in group.value) (group.key, server),
       ],
     ];
@@ -149,6 +207,7 @@ class _ServersScreenState extends ConsumerState<ServersScreen> {
                   proxyDecorator: (child, index, animation) => child,
                   itemBuilder: (context, index) {
                     final (group, server) = entries[index];
+                    final motion = _groupMotion[group]!;
                     if (server == null) {
                       return Padding(
                         key: ValueKey('server-group-$group'),
@@ -160,194 +219,213 @@ class _ServersScreenState extends ConsumerState<ServersScreen> {
                           style: GlassSurfaceStyle.flat,
                           child: Material(
                             type: MaterialType.transparency,
-                            child: ListTile(
-                              key: ValueKey('server-group-toggle-$group'),
-                              leading: Icon(
-                                group == 'aether'
-                                    ? Icons.auto_awesome_rounded
-                                    : Icons.cloud_outlined,
+                            child: Theme(
+                              data: Theme.of(context).copyWith(
+                                splashFactory: NoSplash.splashFactory,
+                                highlightColor: Colors.transparent,
                               ),
-                              title: Text(
-                                '${group == 'aether' ? 'Aether' : _t('Subscription', 'اشتراک')} (${groups[group]!.length})',
-                                style: Theme.of(context).textTheme.titleSmall,
-                              ),
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (group == 'aether') ...[
-                                    IconButton(
-                                      tooltip: _t(
-                                        'About Aether',
-                                        'دربارهٔ اتر',
+                              child: ListTile(
+                                key: ValueKey('server-group-toggle-$group'),
+                                hoverColor: Theme.of(
+                                  context,
+                                ).colorScheme.onSurface.withValues(alpha: .05),
+                                leading: Icon(
+                                  group == 'aether'
+                                      ? Icons.auto_awesome_rounded
+                                      : Icons.cloud_outlined,
+                                ),
+                                title: Text(
+                                  '${group == 'aether' ? 'Aether' : _t('Subscription', 'اشتراک')} (${groups[group]!.length})',
+                                  style: Theme.of(context).textTheme.titleSmall,
+                                ),
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (group == 'aether') ...[
+                                      IconButton(
+                                        tooltip: _t(
+                                          'About Aether',
+                                          'دربارهٔ اتر',
+                                        ),
+                                        icon: const Icon(
+                                          Icons.help_outline_rounded,
+                                        ),
+                                        onPressed: () =>
+                                            _showAetherInfo(context),
                                       ),
-                                      icon: const Icon(
-                                        Icons.help_outline_rounded,
-                                      ),
-                                      onPressed: () => _showAetherInfo(context),
-                                    ),
-                                    IconButton(
-                                      key: const ValueKey('aether-add'),
+                                      IconButton(
+                                        key: const ValueKey('aether-add'),
 
-                                      icon: const Icon(Icons.add_rounded),
-                                      onPressed: () =>
-                                          Navigator.of(context).push(
-                                            MaterialPageRoute<bool>(
-                                              builder: (_) =>
-                                                  const AetherProfileScreen(),
+                                        icon: const Icon(Icons.add_rounded),
+                                        onPressed: () =>
+                                            Navigator.of(context).push(
+                                              MaterialPageRoute<bool>(
+                                                builder: (_) =>
+                                                    const AetherProfileScreen(),
+                                              ),
                                             ),
-                                          ),
+                                      ),
+                                    ],
+                                    RotationTransition(
+                                      turns: Tween<double>(
+                                        begin: 0,
+                                        end: .5,
+                                      ).animate(motion),
+                                      child: const Icon(
+                                        Icons.expand_more_rounded,
+                                      ),
                                     ),
                                   ],
-                                  Icon(
-                                    _collapsed.contains(group)
-                                        ? Icons.expand_more_rounded
-                                        : Icons.expand_less_rounded,
-                                  ),
-                                ],
+                                ),
+                                onTap: () => _perform(
+                                  context,
+                                  () => controller.updateSettings({
+                                    _collapseKeys[group]!: !collapsed[group]!,
+                                  }),
+                                ),
                               ),
-                              onTap: () => setState(() {
-                                if (!_collapsed.add(group)) {
-                                  _collapsed.remove(group);
-                                }
-                              }),
                             ),
                           ),
                         ),
                       );
                     }
                     final brightness = Theme.of(context).brightness;
-                    return Padding(
+                    return SizeTransition(
                       key: ValueKey('${brightness.name}:${server.id}'),
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: TweenAnimationBuilder<double>(
-                        tween: Tween(
-                          begin: 1,
-                          end: _removing.contains(server.id) ? 0 : 1,
-                        ),
-                        duration: Duration(
-                          milliseconds: MediaQuery.disableAnimationsOf(context)
-                              ? 0
-                              : 180,
-                        ),
-                        curve: Curves.easeInOutCubic,
-                        builder: (context, value, child) => ClipRect(
-                          child: Align(
-                            heightFactor: value,
-                            child: IgnorePointer(
-                              ignoring: value < 1,
-                              child: Transform.scale(
-                                scale: .93 + .07 * value,
-                                child: child,
+                      sizeFactor: motion,
+                      alignment: Alignment.topCenter,
+                      child: IgnorePointer(
+                        ignoring: collapsed[group]!,
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: TweenAnimationBuilder<double>(
+                            tween: Tween(
+                              begin: 1,
+                              end: _removing.contains(server.id) ? 0 : 1,
+                            ),
+                            duration: Duration(
+                              milliseconds:
+                                  MediaQuery.disableAnimationsOf(context)
+                                  ? 0
+                                  : 180,
+                            ),
+                            curve: Curves.easeInOutCubic,
+                            builder: (context, value, child) => ClipRect(
+                              child: Align(
+                                heightFactor: value,
+                                child: IgnorePointer(
+                                  ignoring: value < 1,
+                                  child: Transform.scale(
+                                    scale: .93 + .07 * value,
+                                    child: child,
+                                  ),
+                                ),
                               ),
                             ),
-                          ),
-                        ),
-                        child: RepaintBoundary(
-                          child: InteractiveDepth(
-                            key: ValueKey('server-depth-${server.id}'),
-                            radius: 13,
-                            enabled: false,
-                            reducedEffects: false,
-                            // Server rows use one deterministic hover lift. The
-                            // pointer-following tilt made the card visibly move a
-                            // second time after the initial hover transition.
-                            tiltEnabled: false,
-                            // Transforming the row while the handle's long-press
-                            // recognizer is active makes desktop reorder gestures
-                            // unreliable. Keep hover depth, but let the handle own
-                            // the press sequence without moving its render box.
-                            pressEnabled: false,
-                            child: ReorderableDelayedDragStartListener(
-                              key: ValueKey('server-drag-${server.id}'),
-                              index: index,
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTapDown: (_) => _dragGroup = group,
-                                onSecondaryTapDown: (details) =>
-                                    _serverContextActions(
-                                      context,
-                                      controller,
-                                      server,
-                                      details.globalPosition,
-                                    ),
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(13),
-                                    border: server.selected
-                                        ? Border.all(
-                                            color: Theme.of(context)
+                            child: RepaintBoundary(
+                              child: InteractiveDepth(
+                                key: ValueKey('server-depth-${server.id}'),
+                                radius: 13,
+                                enabled: false,
+                                reducedEffects: false,
+                                // Server rows use one deterministic hover lift. The
+                                // pointer-following tilt made the card visibly move a
+                                // second time after the initial hover transition.
+                                tiltEnabled: false,
+                                // Transforming the row while the handle's long-press
+                                // recognizer is active makes desktop reorder gestures
+                                // unreliable. Keep hover depth, but let the handle own
+                                // the press sequence without moving its render box.
+                                pressEnabled: false,
+                                child: ReorderableDelayedDragStartListener(
+                                  key: ValueKey('server-drag-${server.id}'),
+                                  index: index,
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTapDown: (_) => _dragGroup = group,
+
+                                    child: DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(13),
+                                        border: server.selected
+                                            ? Border.all(
+                                                color: Theme.of(context)
+                                                    .colorScheme
+                                                    .primary
+                                                    .withValues(alpha: .7),
+                                                width: 1.4,
+                                              )
+                                            : null,
+                                      ),
+                                      child: GlassSurface(
+                                        radius: 13,
+                                        blur: 3,
+                                        style: GlassSurfaceStyle.flat,
+                                        overlayColor: server.selected
+                                            ? Theme.of(context)
+                                                  .colorScheme
+                                                  .primary
+                                                  .withValues(alpha: .22)
+                                            : null,
+                                        child: Material(
+                                          type: MaterialType.transparency,
+                                          child: ListTile(
+                                            key: ValueKey(
+                                              'server-row-${server.id}',
+                                            ),
+                                            splashColor: Theme.of(context)
                                                 .colorScheme
                                                 .primary
-                                                .withValues(alpha: .7),
-                                            width: 1.4,
-                                          )
-                                        : null,
-                                  ),
-                                  child: GlassSurface(
-                                    radius: 13,
-                                    blur: 3,
-                                    style: GlassSurfaceStyle.flat,
-                                    overlayColor: server.selected
-                                        ? Theme.of(context).colorScheme.primary
-                                              .withValues(alpha: .22)
-                                        : null,
-                                    child: Material(
-                                      type: MaterialType.transparency,
-                                      child: ListTile(
-                                        key: ValueKey(
-                                          'server-row-${server.id}',
-                                        ),
-                                        splashColor: Theme.of(context)
-                                            .colorScheme
-                                            .primary
-                                            .withValues(alpha: .10),
-                                        hoverColor: Colors.transparent,
-                                        focusColor: Colors.transparent,
-                                        leading: _SelectionIndicator(
-                                          selected: server.selected,
-                                          reducedEffects: false,
-                                        ),
-                                        title: _ServerTitle(server: server),
-                                        subtitle: Text(
-                                          server.isAether
-                                              ? server.aetherDescription
-                                              : '${server.protocol}  ${server.transport}',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                        trailing: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            _Latency(server: server),
-                                            const SizedBox(width: 14),
-                                            GlassActionMenu<String>(
-                                              key: ValueKey(
-                                                'server-menu-${server.id}',
-                                              ),
-                                              tooltip: context.s(
-                                                'serverActions',
-                                              ),
-                                              icon: const Icon(
-                                                Icons.more_vert_rounded,
-                                              ),
-                                              items: _serverMenuItems(
-                                                context,
-                                                server,
-                                              ),
-                                              onSelected: (action) =>
-                                                  _handleAction(
-                                                    context,
-                                                    controller,
-                                                    server,
-                                                    action,
-                                                  ),
+                                                .withValues(alpha: .10),
+                                            hoverColor: Colors.transparent,
+                                            focusColor: Colors.transparent,
+                                            leading: _SelectionIndicator(
+                                              selected: server.selected,
+                                              reducedEffects: false,
                                             ),
-                                          ],
-                                        ),
-                                        onTap: () => _perform(
-                                          context,
-                                          () => controller.selectServer(
-                                            server.id,
+                                            title: _ServerTitle(server: server),
+                                            subtitle: Text(
+                                              server.isAether
+                                                  ? server.aetherDescription
+                                                  : '${server.protocol}  ${server.transport}',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                            trailing: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                _Latency(server: server),
+                                                const SizedBox(width: 14),
+                                                GlassActionMenu<String>(
+                                                  key: ValueKey(
+                                                    'server-menu-${server.id}',
+                                                  ),
+                                                  tooltip: context.s(
+                                                    'serverActions',
+                                                  ),
+                                                  icon: const Icon(
+                                                    Icons.more_vert_rounded,
+                                                  ),
+                                                  items: _serverMenuItems(
+                                                    context,
+                                                    server,
+                                                  ),
+                                                  onSelected: (action) =>
+                                                      _handleAction(
+                                                        context,
+                                                        controller,
+                                                        server,
+                                                        action,
+                                                      ),
+                                                ),
+                                              ],
+                                            ),
+                                            onTap: () => _perform(
+                                              context,
+                                              () => controller.selectServer(
+                                                server.id,
+                                              ),
+                                            ),
                                           ),
                                         ),
                                       ),
@@ -554,22 +632,6 @@ class _ServersScreenState extends ConsumerState<ServersScreen> {
       destructive: true,
     ),
   ];
-
-  Future<void> _serverContextActions(
-    BuildContext context,
-    AppController controller,
-    ServerInfo server,
-    Offset position,
-  ) async {
-    final action = await showGlassMenu<String>(
-      context: context,
-      position: position,
-      items: _serverMenuItems(context, server),
-    );
-    if (action != null && context.mounted) {
-      await _handleAction(context, controller, server, action);
-    }
-  }
 
   Future<void> _handleAction(
     BuildContext context,

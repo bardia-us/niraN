@@ -17,9 +17,9 @@ class XrayProcessManager {
 
   bool Start(const std::wstring& executable, const std::wstring& config_path,
              std::wstring* error,
-             const std::wstring& process_label = L"Xray");
+             const std::wstring& process_label = L"Xray", bool tun_mode = false);
   bool Stop(std::wstring* error);
-  bool IsRunning();
+  bool IsRunning(bool require_tun = false);
   DWORD ExitCode();
   std::vector<std::string> DrainLogs();
 
@@ -37,6 +37,7 @@ class XrayProcessManager {
   HANDLE job_ = nullptr;
   HANDLE output_read_ = nullptr;
   DWORD process_id_ = 0;
+  bool tun_mode_ = false;
   DWORD exit_code_ = 0;
   std::thread output_thread_;
   std::vector<std::string> pending_logs_;

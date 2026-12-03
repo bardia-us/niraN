@@ -3,7 +3,7 @@
 ## Xray-core
 
 - Project: <https://github.com/XTLS/Xray-core>
-- Bundled version: `v26.7.28`
+- Bundled version: `v26.11.9`
 - License: Mozilla Public License 2.0 (MPL-2.0)
 - Provisioning: `tool/download_xray.ps1` downloads the official Windows x64
   archive and verifies its pinned SHA-256 before use.
@@ -14,7 +14,7 @@ bundle.
 ## sing-box
 
 - Project: <https://github.com/SagerNet/sing-box>
-- Bundled version: `v1.14.0` (official Windows amd64 release)
+- Bundled version: `v1.14.6` (official Windows amd64 release)
 - License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
 - Use: TUN frontend only; traffic is forwarded to the existing local Xray
   SOCKS inbound.

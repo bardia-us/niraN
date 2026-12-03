@@ -20,7 +20,6 @@ class WindowsAetherOptions {
     'keepalive',
     'dns',
     'startupTimeoutSeconds',
-    'exitLocation',
     'obfuscation',
     'masqueSni',
     'fragment',
@@ -52,7 +51,7 @@ class WindowsAetherOptions {
   }
 
   factory WindowsAetherOptions.fromJson(Map<String, dynamic> input) {
-    final values = Map<String, dynamic>.from(input);
+    final values = Map<String, dynamic>.from(input)..remove('exitLocation');
     final legacy = values.containsKey('mode');
     for (final key in values.keys) {
       if (!_fields.contains(key)) {
@@ -256,12 +255,6 @@ class WindowsAetherOptions {
       throw const FormatException('Invalid Psiphon region');
     }
     values['psiphonRegion'] = region.toUpperCase();
-    final exit = values['exitLocation'] as String? ?? '';
-    if (exit.isNotEmpty &&
-        !RegExp(r'^!?[A-Za-z]{2}(?:,[A-Za-z]{2})*$').hasMatch(exit)) {
-      throw const FormatException('Invalid exit location rule');
-    }
-    if (exit.isNotEmpty) values['exitLocation'] = exit.toUpperCase();
     values['keepalive'] ??= 5;
     values['startupTimeoutSeconds'] ??= 90;
     for (final key in ['keepalive', 'startupTimeoutSeconds']) {

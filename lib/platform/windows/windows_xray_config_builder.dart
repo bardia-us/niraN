@@ -14,11 +14,11 @@ final class WindowsXrayConfigBuilder {
   String buildSpeedtest({
     required List<WindowsServerRecord> servers,
     required Map<String, Object?> settings,
-    required List<int> socksPorts,
+    List<int>? socksPorts,
     required List<int> httpPorts,
   }) {
     if (servers.isEmpty ||
-        servers.length != socksPorts.length ||
+        (socksPorts != null && servers.length != socksPorts.length) ||
         servers.length != httpPorts.length) {
       throw const FormatException('Speed-test server/port batch is invalid');
     }
@@ -31,13 +31,15 @@ final class WindowsXrayConfigBuilder {
     for (var index = 0; index < servers.length; index++) {
       final inboundTag = 'test-in-$index';
       final outboundTag = 'test-out-$index';
-      inbounds.add({
-        'tag': inboundTag,
-        'listen': '127.0.0.1',
-        'port': socksPorts[index],
-        'protocol': 'socks',
-        'settings': {'auth': 'noauth', 'udp': false},
-      });
+      if (socksPorts != null) {
+        inbounds.add({
+          'tag': inboundTag,
+          'listen': '127.0.0.1',
+          'port': socksPorts[index],
+          'protocol': 'socks',
+          'settings': {'auth': 'noauth', 'udp': false},
+        });
+      }
       inbounds.add({
         'tag': '$inboundTag-http',
         'listen': '127.0.0.1',
@@ -59,7 +61,7 @@ final class WindowsXrayConfigBuilder {
       );
       rules.add({
         'type': 'field',
-        'inboundTag': [inboundTag, '$inboundTag-http'],
+        'inboundTag': [if (socksPorts != null) inboundTag, '$inboundTag-http'],
         'outboundTag': outboundTag,
       });
     }
@@ -114,7 +116,12 @@ final class WindowsXrayConfigBuilder {
         {
           'tag': 'dns-out',
           'protocol': 'dns',
-          'settings': {'nonIPQuery': 'skip'},
+          'settings': {
+            'rules': [
+              {'action': 'hijack', 'qType': '1,28'},
+              {'action': 'direct'},
+            ],
+          },
         },
         {
           'tag': 'direct',
@@ -258,6 +265,7 @@ final class WindowsXrayConfigBuilder {
           'dns': _tunDns(settings),
           'autoSystemRoutingTable': ['0.0.0.0/0', if (ipv6) '::/0'],
           'autoOutboundsInterface': 'auto',
+          'autoSystemWfpBlockLeak': ['misconfigtun'],
         },
         'sniffing': sniffing,
       });
@@ -617,15 +625,29 @@ final class WindowsXrayConfigBuilder {
   }
 
   Map<String, Object?> _dns(Map<String, Object?> settings) {
+    final bypassIran = WindowsRoutingPolicy.bypassIran(settings);
+    const dnsTimeoutMs = 1000;
+    const defaultRemoteDns = 'https://dns.google/dns-query';
+    final remote = _rules('${settings['remoteDns'] ?? ''}').toSet();
+    if (bypassIran && remote.length == 1 && remote.contains(defaultRemoteDns)) {
+      // Keep backup DNS on the same proxied path, without a bootstrap hostname.
+      remote.add('https://1.1.1.1/dns-query');
+    }
+    // IP-based routing waits for DNS before it can fall through to the proxy.
     final servers = <Object?>[
-      ..._rules('${settings['remoteDns'] ?? ''}').toSet(),
+      for (final address in remote)
+        if (bypassIran && address != 'localhost')
+          {'address': address, 'timeoutMs': dnsTimeoutMs}
+        else
+          address,
+      if (remote.isEmpty) 'localhost',
     ];
-    if (servers.isEmpty) servers.add('localhost');
     final domestic = _rules('${settings['domesticDns'] ?? ''}');
     final directDns = '${settings['directDnsAddress'] ?? ''}'.trim();
     if (_bool(settings, 'directDnsEnabled', false) && directDns.isNotEmpty) {
       servers.insert(0, {
         'address': directDns,
+        if (bypassIran) 'timeoutMs': dnsTimeoutMs,
         'domains': [
           'domain:ir',
           if (WindowsRoutingPolicy.bypassLocal(settings)) 'domain:local',
@@ -634,9 +656,10 @@ final class WindowsXrayConfigBuilder {
         'tag': 'direct-dns',
       });
     }
-    if (WindowsRoutingPolicy.bypassIran(settings) && domestic.isNotEmpty) {
+    if (bypassIran && domestic.isNotEmpty) {
       servers.insert(0, {
         'address': domestic.first,
+        'timeoutMs': dnsTimeoutMs,
         'domains': [
           'domain:ir',
           if (WindowsRoutingPolicy.bypassLocal(settings)) 'domain:local',
@@ -778,7 +801,13 @@ final class WindowsXrayConfigBuilder {
         'outboundTag': 'blocked',
       });
     }
-    return {'domainStrategy': domainStrategy, 'rules': rules};
+    return {
+      'domainStrategy':
+          WindowsRoutingPolicy.bypassIran(settings) && domainStrategy == 'AsIs'
+          ? 'IPIfNonMatch'
+          : domainStrategy,
+      'rules': rules,
+    };
   }
 
   void _validateServer(WindowsServerRecord server) {

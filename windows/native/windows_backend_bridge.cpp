@@ -518,7 +518,11 @@ std::pair<std::string, std::string> WindowsPublisherSystemIdentity() {
 
 WindowsBackendBridge::WindowsBackendBridge(flutter::BinaryMessenger* messenger,
                                            HWND window)
-    : window_(window) {
+    : window_(window),
+      feedback_audio_([](const FeedbackAudioQueue::Wave& wave) {
+        PlaySoundW(reinterpret_cast<LPCWSTR>(wave.data()), nullptr,
+                   SND_MEMORY | SND_SYNC | SND_NODEFAULT);
+      }) {
   TraceNativeStartup("proxy_recovery_started");
   if (proxy_.IsManaged()) {
     startup_proxy_recovered_ = proxy_.RecoverStale(&startup_proxy_error_);
@@ -541,16 +545,16 @@ WindowsBackendBridge::~WindowsBackendBridge() {
 void WindowsBackendBridge::Shutdown() {
   std::scoped_lock lock(shutdown_mutex_);
   if (shutdown_) return;
-  PlaySoundW(nullptr, nullptr, 0);
+  feedback_audio_.Close();
   for (auto& worker : workers_) {
     if (worker.joinable()) worker.join();
   }
   workers_.clear();
   std::wstring ignored;
   proxy_.Disable(&ignored);
-  speedtest_xray_.Stop(&ignored);
+  speedtests_.clear();
   singbox_tun_.Stop(&ignored);
-  tun_running_.store(false);
+
   xray_.Stop(&ignored);
   singbox_proxy_.Stop(&ignored);
   shutdown_ = true;
@@ -595,7 +599,9 @@ void WindowsBackendBridge::RequestTrayAction(const std::string& action) {
 
 bool WindowsBackendBridge::IsCoreRunning() { return xray_.IsRunning() || singbox_proxy_.IsRunning(); }
 
-bool WindowsBackendBridge::IsTunRunning() const { return tun_running_.load(); }
+bool WindowsBackendBridge::IsTunRunning() {
+  return xray_.IsRunning(/*require_tun=*/true) || singbox_tun_.IsRunning();
+}
 
 SystemProxyState WindowsBackendBridge::ProxyState() {
   SystemProxyState state = SystemProxyState::kOther;
@@ -631,12 +637,9 @@ void WindowsBackendBridge::HandleMethodCall(
           result->Error("invalid_audio", "Feedback must be a valid short PCM WAV");
           return;
         }
-        // Stop before replacing the buffer: async playback retains its memory
-        // until it finishes or the next cue explicitly stops it.
-        PlaySoundW(nullptr, nullptr, 0);
-        feedback_wave_ = *bytes;
-        played = PlaySoundW(reinterpret_cast<LPCWSTR>(feedback_wave_.data()),
-                            nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT) != FALSE;
+        // WinMM may wait on AudioClientRpc even when SND_ASYNC is requested.
+        // Return as soon as this optional sound has been queued.
+        played = feedback_audio_.Enqueue(*bytes);
         if (!played) {
           result->Error("audio_unavailable", "Windows could not start feedback playback");
           return;
@@ -747,8 +750,8 @@ void WindowsBackendBridge::HandleMethodCall(
     const auto limits = GetWindowSizeLimits(window_, monitor);
     const UINT dpi = std::max<UINT>(96, GetDpiForWindow(window_));
     const auto bounds = CalculateWindowBounds(
-        info.rcWork.left + (limits.max_width - MulDiv(1180, dpi, 96)) / 2,
-        info.rcWork.top + (limits.max_height - MulDiv(760, dpi, 96)) / 2,
+        info.rcWork.left + (limits.work_width - MulDiv(1180, dpi, 96)) / 2,
+        info.rcWork.top + (limits.work_height - MulDiv(760, dpi, 96)) / 2,
         MulDiv(1180, dpi, 96), MulDiv(760, dpi, 96),
         info.rcWork.left, info.rcWork.top, limits);
     if (IsZoomed(window_)) ShowWindow(window_, SW_RESTORE);
@@ -830,7 +833,7 @@ void WindowsBackendBridge::HandleMethodCall(
     RunProcessOperation(
         std::move(result), "xray_start",
         [this, executable, config, tun_mode](std::wstring* error) {
-          return xray_.Start(executable, config, error);
+          return xray_.Start(executable, config, error, L"Xray", tun_mode);
         });
     return;
   }
@@ -894,19 +897,14 @@ void WindowsBackendBridge::HandleMethodCall(
     RunProcessOperation(
         std::move(result), "tun_startup",
         [this, executable, config](std::wstring* error) {
-          const bool started =
-              singbox_tun_.Start(executable, config, error, L"sing-box");
-          tun_running_.store(started);
-          return started;
+          return singbox_tun_.Start(executable, config, error, L"sing-box");
         });
     return;
   }
   if (method == "stopTunFrontend") {
     RunProcessOperation(std::move(result), "tun_stop",
                         [this](std::wstring* error) {
-                          const bool stopped = singbox_tun_.Stop(error);
-                          if (stopped) tun_running_.store(false);
-                          return stopped;
+                          return singbox_tun_.Stop(error);
                         });
     return;
   }
@@ -938,18 +936,36 @@ void WindowsBackendBridge::HandleMethodCall(
       result->Error("invalid_config", "Speed-test config path is invalid");
       return;
     }
+    const auto manager = std::make_shared<XrayProcessManager>();
+    if (!speedtests_.emplace(config, manager).second) {
+      result->Error("duplicate_speedtest", "Speed test is already running");
+      return;
+    }
     RunProcessOperation(
         std::move(result), "xray_speedtest_start",
-        [this, executable, config, singbox](std::wstring* error) {
-          return speedtest_xray_.Start(executable, config, error, singbox ? L"sing-box" : L"Xray");
+        [manager, executable, config, singbox](std::wstring* error) {
+          return manager->Start(executable, config, error, singbox ? L"sing-box" : L"Xray");
         });
     return;
   }
   if (method == "stopSpeedtestXray") {
-    RunProcessOperation(std::move(result), "xray_speedtest_stop",
-                        [this](std::wstring* error) {
-                          return speedtest_xray_.Stop(error);
-                        });
+    const auto config = Wide(StringArgument(call, "configPath"));
+    decltype(speedtests_) stopped;
+    if (config.empty()) {
+      stopped.swap(speedtests_);
+    } else {
+      auto probe = speedtests_.extract(config);
+      if (!probe.empty()) stopped.insert(std::move(probe));
+    }
+    RunProcessOperation(
+        std::move(result), "xray_speedtest_stop",
+        [stopped = std::move(stopped)](std::wstring* error) {
+          bool success = true;
+          for (const auto& entry : stopped) {
+            if (!entry.second->Stop(error)) success = false;
+          }
+          return success;
+        });
     return;
   }
   if (method == "getXrayStatus") {

@@ -1100,6 +1100,50 @@ class _AetherProfileScreenState extends State<AetherProfileScreen> {
                                   style: Theme.of(context).textTheme.bodySmall,
                                 ),
                               ),
+                            if (!_udp && _values['psiphon'] != 'only')
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 8,
+                                ),
+                                child: TextFormField(
+                                  key: const ValueKey('aether-masque-sni'),
+                                  initialValue:
+                                      _values['masqueSni'] as String? ??
+                                      'www.cloudflare.com',
+                                  enabled: !_readOnly && !_busy,
+                                  textDirection: TextDirection.ltr,
+                                  autocorrect: false,
+                                  enableSuggestions: false,
+                                  decoration: InputDecoration(
+                                    labelText: _t('MASQUE SNI', 'SNI ماسک'),
+                                    hintText: 'www.cloudflare.com',
+                                    helperText: _t(
+                                      'TLS server name. Leave blank to use www.cloudflare.com.',
+                                      'نام سرور در TLS. اگر خالی باشد، www.cloudflare.com استفاده می‌شود.',
+                                    ),
+                                    helperMaxLines: 2,
+                                  ),
+                                  onChanged: (value) => setState(() {
+                                    _values['masqueSni'] = value.trim();
+                                  }),
+                                  validator: (value) {
+                                    final sni = value?.trim() ?? '';
+                                    if (sni.isEmpty ||
+                                        (sni.length <= 253 &&
+                                            RegExp(
+                                              r'^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z][a-zA-Z0-9-]{0,62}$',
+                                            ).hasMatch(sni) &&
+                                            !sni.endsWith('-'))) {
+                                      return null;
+                                    }
+                                    return _t(
+                                      'Enter a domain name without a URL or port.',
+                                      'نام دامنه را بدون لینک یا پورت وارد کن.',
+                                    );
+                                  },
+                                ),
+                              ),
                             _choice(
                               'ipFamily',
                               _t('IP family', 'خانواده IP'),

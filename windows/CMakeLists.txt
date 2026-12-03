@@ -5,11 +5,13 @@ project(niraN LANGUAGES CXX)
 # Xray Core is pinned and checksum-verified by the bootstrap script. A clean
 # checkout can therefore be built with the standard Flutter commands without
 # committing a third-party executable to Git.
-set(NIRAN_XRAY_EXE "${CMAKE_CURRENT_SOURCE_DIR}/xray/bin/xray-v26.7.28.exe")
+set(NIRAN_XRAY_VERSION "v26.11.9")
+set(NIRAN_XRAY_EXE "${CMAKE_CURRENT_SOURCE_DIR}/xray/bin/xray-${NIRAN_XRAY_VERSION}.exe")
 set(NIRAN_XRAY_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/xray/bin/LICENSE")
 set(NIRAN_WINTUN_DLL "${CMAKE_CURRENT_SOURCE_DIR}/xray/bin/wintun.dll")
 set(NIRAN_WINTUN_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/xray/bin/WINTUN_LICENSE.txt")
-set(NIRAN_SINGBOX_EXE "${CMAKE_CURRENT_SOURCE_DIR}/sing-box/bin/sing-box-v1.14.0.exe")
+set(NIRAN_SINGBOX_VERSION "1.14.6")
+set(NIRAN_SINGBOX_EXE "${CMAKE_CURRENT_SOURCE_DIR}/sing-box/bin/sing-box-v${NIRAN_SINGBOX_VERSION}.exe")
 set(NIRAN_SINGBOX_CRONET "${CMAKE_CURRENT_SOURCE_DIR}/sing-box/bin/libcronet.dll")
 set(NIRAN_SINGBOX_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/sing-box/bin/LICENSE")
 if(NOT EXISTS "${NIRAN_XRAY_EXE}")

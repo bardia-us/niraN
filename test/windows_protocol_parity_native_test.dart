@@ -11,14 +11,14 @@ void main() {
       if (!Platform.isWindows) return;
       const parser = WindowsSubscriptionParser();
       const builder = WindowsXrayConfigBuilder();
-      final executable = File('windows/xray/bin/xray-v26.7.28.exe').absolute;
+      final executable = File('windows/xray/bin/xray-v26.11.9.exe').absolute;
       final directory = await Directory.systemTemp.createTemp(
         'niran-parity-config-',
       );
       try {
         final http = parser
             .parse(
-              'vless://00000000-0000-4000-8000-000000000001@example.com:80?security=none&encryption=none&type=tcp&headerType=http&host=cdn.example.com&path=%2F#Synthetic',
+              'vless://00000000-0000-4000-8000-000000000001@127.0.0.1:80?security=none&encryption=none&type=tcp&headerType=http&host=cdn.example.com&path=%2F#Synthetic',
             )
             .single;
         final tls = parser

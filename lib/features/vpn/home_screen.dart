@@ -94,7 +94,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           configured: app?.subscriptionConfigured ?? false,
           error: app?.subscriptionError,
           settings: app?.settings ?? const NativeSettings(),
-          isPinging: app?.isPinging ?? false,
         );
       }),
     );
@@ -105,7 +104,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       subscriptionConfigured: view.configured,
       subscriptionError: view.error,
       settings: _editSettings ?? view.settings,
-      isPinging: view.isPinging,
     );
     final controller = ref.read(appControllerProvider.notifier);
     final layout = HomeLayout.fromSettings(app.settings);
@@ -461,9 +459,7 @@ class _ConnectionCard extends StatelessWidget {
                           ),
                           'clearProxy': _HomeAction(
                             clay: true,
-                            selected:
-                                !app.settings.isTunEnabled &&
-                                app.settings.systemProxyState != 'niran',
+                            selected: app.settings.systemProxyState != 'niran',
                             tooltip: app.settings.systemProxyState == 'other'
                                 ? context.s('externalSystemProxyHint')
                                 : null,
@@ -662,10 +658,7 @@ class _ConnectionCard extends StatelessWidget {
                                         ? '—'
                                         : '${selected.ping} ms',
                                 },
-                                onTap:
-                                    editing ||
-                                        app.isPinging ||
-                                        connection.isBusy
+                                onTap: editing || connection.isBusy
                                     ? null
                                     : () => _perform(
                                         context,

@@ -57,7 +57,8 @@ XrayProcessManager::~XrayProcessManager() {
 bool XrayProcessManager::Start(const std::wstring& executable,
                                const std::wstring& config_path,
                                std::wstring* error,
-                               const std::wstring& process_label) {
+                               const std::wstring& process_label,
+                               bool tun_mode) {
   std::scoped_lock lifecycle_lock(lifecycle_mutex_);
   std::wstring stop_error;
   if (!StopLocked(&stop_error)) {
@@ -164,6 +165,7 @@ bool XrayProcessManager::Start(const std::wstring& executable,
     job_ = job;
     output_read_ = output_read;
     process_id_ = process_info.dwProcessId;
+    tun_mode_ = tun_mode;
     exit_code_ = STILL_ACTIVE;
   }
   output_thread_ = std::thread(&XrayProcessManager::ReadOutput, this, output_read);
@@ -252,9 +254,9 @@ bool XrayProcessManager::StopLocked(std::wstring* error) {
   return stopped;
 }
 
-bool XrayProcessManager::IsRunning() {
+bool XrayProcessManager::IsRunning(bool require_tun) {
   std::scoped_lock lock(mutex_);
-  if (process_ == nullptr) return false;
+  if (process_ == nullptr || (require_tun && !tun_mode_)) return false;
   DWORD code = 0;
   if (!GetExitCodeProcess(process_, &code)) return false;
   exit_code_ = code;
@@ -327,6 +329,7 @@ void XrayProcessManager::CloseHandles() {
   process_ = nullptr;
   job_ = nullptr;
   process_id_ = 0;
+  tun_mode_ = false;
 }
 
 }  // namespace niran

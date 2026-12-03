@@ -327,6 +327,7 @@ class AppStrings {
       'resetSettingsBody': 'Restore all niraN settings to their defaults?',
       'settingsReset': 'Settings were reset.',
       'domainStrategy': 'Domain strategy',
+      'domainStrategyIranAuto': 'IPIfNonMatch (Iran bypass)',
       'subscriptionUpdate': 'Subscription updates',
       'autoUpdate': 'Auto update',
       'updateInterval': 'Update interval',
@@ -430,7 +431,7 @@ class AppStrings {
       'invalidJson': 'Invalid JSON',
       'finalMaskObjectError': 'FinalMask must be a JSON object.',
       'allowInsecureUnsupported':
-          'This link requests allowInsecure. Xray 26.7.28 no longer supports it; certificate verification remains enabled.',
+          'This link requests allowInsecure. Xray no longer supports it; certificate verification remains enabled.',
       'copyShareLink': 'Copy share link',
       'shareLinkCopied': 'Share link copied',
       'emptyServers':
@@ -734,6 +735,7 @@ class AppStrings {
       'resetSettingsBody': 'همه تنظیمات niraN به مقدار پیش‌فرض برگردند؟',
       'settingsReset': 'تنظیمات بازنشانی شد.',
       'domainStrategy': 'راهبرد دامنه',
+      'domainStrategyIranAuto': 'بررسی آی‌پی بعد از دامنه (بای‌پس ایران)',
       'subscriptionUpdate': 'به‌روزرسانی اشتراک',
       'autoUpdate': 'به‌روزرسانی خودکار',
       'updateInterval': 'فاصله به‌روزرسانی',
@@ -837,7 +839,7 @@ class AppStrings {
       'invalidJson': 'JSON نامعتبر است',
       'finalMaskObjectError': 'FinalMask باید یک شیء JSON باشد.',
       'allowInsecureUnsupported':
-          'این لینک allowInsecure می‌خواهد. Xray 26.7.28 دیگر آن را پشتیبانی نمی‌کند؛ اعتبارسنجی گواهی فعال می‌ماند.',
+          'این لینک allowInsecure می‌خواهد. Xray دیگر آن را پشتیبانی نمی‌کند؛ اعتبارسنجی گواهی فعال می‌ماند.',
       'copyShareLink': 'کپی لینک اشتراک‌گذاری',
       'shareLinkCopied': 'لینک کپی شد',
       'emptyServers': 'هیچ سرور VLESS، VMess یا Trojan معتبری بارگذاری نشد.',

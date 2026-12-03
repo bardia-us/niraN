@@ -15,6 +15,8 @@ struct WindowSizeLimits {
   int min_height;
   int max_width;
   int max_height;
+  int work_width;
+  int work_height;
 };
 
 // Minimum client geometry is exercised by Flutter UI tests at 800x600.
@@ -23,13 +25,19 @@ inline WindowSizeLimits CalculateWindowSizeLimits(
     int work_width, int work_height, unsigned int dpi,
     int frame_width, int frame_height) {
   const auto scale = static_cast<int64_t>(dpi == 0 ? 96 : dpi);
-  const int max_width = std::max(1, work_width);
-  const int max_height = std::max(1, work_height);
+  const int available_width = std::max(1, work_width);
+  const int available_height = std::max(1, work_height);
   const auto min_width = (800 * scale + 48) / 96 + std::max(0, frame_width);
   const auto min_height = (600 * scale + 48) / 96 + std::max(0, frame_height);
+  const auto design_width = (1360 * scale + 48) / 96 + std::max(0, frame_width);
+  const auto design_height = (860 * scale + 48) / 96 + std::max(0, frame_height);
+  const int max_width = static_cast<int>(
+      std::min<int64_t>(available_width, design_width));
+  const int max_height = static_cast<int>(
+      std::min<int64_t>(available_height, design_height));
   return {static_cast<int>(std::clamp<int64_t>(min_width, 1, max_width)),
           static_cast<int>(std::clamp<int64_t>(min_height, 1, max_height)),
-          max_width, max_height};
+          max_width, max_height, available_width, available_height};
 }
 
 // Registry dimensions are unsigned DWORDs; never add them in signed LONG.
@@ -47,9 +55,9 @@ inline WindowBounds CalculateWindowBounds(
   const int h = static_cast<int>(std::clamp<int64_t>(
       height, limits.min_height, limits.max_height));
   const auto right = std::min<int64_t>(INT_MAX,
-      static_cast<int64_t>(work_left) + limits.max_width - w);
+      static_cast<int64_t>(work_left) + limits.work_width - w);
   const auto bottom = std::min<int64_t>(INT_MAX,
-      static_cast<int64_t>(work_top) + limits.max_height - h);
+      static_cast<int64_t>(work_top) + limits.work_height - h);
   return {static_cast<int>(std::clamp<int64_t>(x, work_left, right)),
           static_cast<int>(std::clamp<int64_t>(y, work_top, bottom)), w, h};
 }

@@ -158,7 +158,7 @@ void main() {
   );
 
   test(
-    'generated config passes the packaged sing-box 1.14.0 offline checker',
+    'generated config passes the packaged sing-box 1.14.6 offline checker',
     () async {
       final exe = File(
         r'build\windows\x64\runner\Release\sing-box\sing-box.exe',
@@ -166,7 +166,7 @@ void main() {
       if (!Platform.isWindows || !await exe.exists()) return;
       final version = await Process.run(exe.absolute.path, ['version']);
       expect(version.exitCode, 0);
-      expect(version.stdout, contains('1.14.0'));
+      expect(version.stdout, startsWith('sing-box version 1.14.6'));
       final directory = await Directory.systemTemp.createTemp(
         'niran-custom-tun-check-',
       );

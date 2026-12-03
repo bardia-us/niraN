@@ -8,7 +8,7 @@ import 'package:niran/platform/windows/windows_xray_config_builder.dart';
 
 Future<void> main() async {
   final properties = File('windows/local.properties');
-  final xray = File('windows/xray/bin/xray-v26.7.28.exe');
+  final xray = File('windows/xray/bin/xray-v26.11.9.exe');
   if (!properties.existsSync() || !xray.existsSync()) {
     stderr.writeln('Private build inputs or bundled Xray are missing.');
     exitCode = 2;

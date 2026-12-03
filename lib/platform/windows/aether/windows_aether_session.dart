@@ -581,13 +581,7 @@ class WindowsAetherSession {
       final subscription = _lines.stream.listen((line) {
         endpoint =
             WindowsAetherScanResult.parse(options.protocol, line) ?? endpoint;
-        if (line.contains(RegExp(r'exit location \S+ rejected'))) {
-          endpoint = null;
-        }
-        final accepted =
-            options.text('exitLocation').isEmpty ||
-            line.contains(RegExp(r'exit location \S+ accepted'));
-        if (endpoint != null && accepted && !result.isCompleted) {
+        if (endpoint != null && !result.isCompleted) {
           result.complete(endpoint);
         }
       });

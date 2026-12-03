@@ -5,14 +5,16 @@
 #include <flutter/method_channel.h>
 #include <windows.h>
 
-#include <atomic>
+
 #include <functional>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "windows/native/feedback_audio_queue.h"
 #include "windows/proxy/system_proxy_manager.h"
 #include "windows/xray/xray_process_manager.h"
 
@@ -30,7 +32,7 @@ class WindowsBackendBridge {
   bool HandleAsyncCompletion(LPARAM lparam);
   void RequestTrayAction(const std::string& action);
   bool IsCoreRunning();
-  bool IsTunRunning() const;
+  bool IsTunRunning();
   SystemProxyState ProxyState();
 
  private:
@@ -46,7 +48,7 @@ class WindowsBackendBridge {
   XrayProcessManager xray_;
   XrayProcessManager singbox_proxy_;
   XrayProcessManager singbox_tun_;
-  XrayProcessManager speedtest_xray_;
+  std::map<std::wstring, std::shared_ptr<XrayProcessManager>> speedtests_;
   SystemProxyManager proxy_;
   std::mutex shutdown_mutex_;
   bool shutdown_ = false;
@@ -54,8 +56,8 @@ class WindowsBackendBridge {
   std::wstring startup_proxy_error_;
   HWND window_ = nullptr;
   std::vector<std::thread> workers_;
-  std::vector<uint8_t> feedback_wave_;
-  std::atomic_bool tun_running_ = false;
+  FeedbackAudioQueue feedback_audio_;
+
   unsigned short local_http_port_ = 10809;
 };
 

@@ -339,8 +339,8 @@ class TrafficUsage {
 class NativeSettings {
   const NativeSettings({
     this.connectionMode = 'proxy',
-    this.systemProxyEnabled = true,
-    this.systemProxyState = 'other',
+    this.systemProxyEnabled = false,
+    this.systemProxyState = 'clear',
     this.tunEnabled = false,
     this.routingMode = 'bypassIran',
     this.bypassIran = true,
@@ -409,6 +409,8 @@ class NativeSettings {
     this.performanceMode = false,
     this.performanceModePrompted = false,
     this.showRecentLogsOnHome = true,
+    this.subscriptionServersCollapsed = false,
+    this.aetherServersCollapsed = false,
     this.startWithWindows = false,
     this.ipCheckUrl = 'https://api.ip.sb/geoip',
     this.telegramUrlConfigured = true,
@@ -417,7 +419,7 @@ class NativeSettings {
 
   factory NativeSettings.fromMap(Map<dynamic, dynamic> map) => NativeSettings(
     connectionMode: '${map['connectionMode'] ?? 'proxy'}',
-    systemProxyEnabled: map['systemProxyEnabled'] != false,
+    systemProxyEnabled: map['systemProxyEnabled'] == true,
     systemProxyState:
         '${map['systemProxyState'] ?? (map['systemProxyEnabled'] == true ? 'niran' : 'clear')}',
     tunEnabled:
@@ -499,6 +501,8 @@ class NativeSettings {
     performanceMode: map['performanceMode'] == true,
     performanceModePrompted: map['performanceModePrompted'] == true,
     showRecentLogsOnHome: map['showRecentLogsOnHome'] != false,
+    subscriptionServersCollapsed: map['subscriptionServersCollapsed'] == true,
+    aetherServersCollapsed: map['aetherServersCollapsed'] == true,
     startWithWindows: map['startWithWindows'] == true,
     ipCheckUrl: '${map['ipCheckUrl'] ?? 'https://api.ip.sb/geoip'}',
     telegramUrlConfigured: map['telegramUrlConfigured'] != false,
@@ -594,6 +598,8 @@ class NativeSettings {
   final bool performanceMode;
   final bool performanceModePrompted;
   final bool showRecentLogsOnHome;
+  final bool subscriptionServersCollapsed;
+  final bool aetherServersCollapsed;
   final bool startWithWindows;
   final String ipCheckUrl;
   final bool telegramUrlConfigured;
@@ -710,6 +716,14 @@ class NativeSettings {
       performanceModePrompted: boolValue(
         'performanceModePrompted',
         performanceModePrompted,
+      ),
+      subscriptionServersCollapsed: boolValue(
+        'subscriptionServersCollapsed',
+        subscriptionServersCollapsed,
+      ),
+      aetherServersCollapsed: boolValue(
+        'aetherServersCollapsed',
+        aetherServersCollapsed,
       ),
       showRecentLogsOnHome: boolValue(
         'showRecentLogsOnHome',

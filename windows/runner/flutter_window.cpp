@@ -21,17 +21,53 @@ constexpr UINT kTrayTun = 41005;
 constexpr UINT kTrayExit = 41006;
 constexpr wchar_t kWindowStateKey[] = L"Software\\niraN\\Window";
 
+constexpr wchar_t kExitLabel[] = L"Exit";
+
+HBITMAP CreateExitMenuIcon(HWND window) {
+  constexpr int kGrid = 16;
+  const UINT dpi = GetDpiForWindow(window);
+  const int size = std::max(16, MulDiv(kGrid, dpi ? dpi : 96, 96));
+  BITMAPINFO bitmap{};
+  bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bitmap.bmiHeader.biWidth = size;
+  bitmap.bmiHeader.biHeight = -size;
+  bitmap.bmiHeader.biPlanes = 1;
+  bitmap.bmiHeader.biBitCount = 32;
+  bitmap.bmiHeader.biCompression = BI_RGB;
+  void* bits = nullptr;
+  const HBITMAP icon = CreateDIBSection(nullptr, &bitmap, DIB_RGB_COLORS,
+                                        &bits, nullptr, 0);
+  if (icon == nullptr) return nullptr;
+  HIGHCONTRASTW contrast = {sizeof(contrast)};
+  SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0);
+  const COLORREF color = (contrast.dwFlags & HCF_HIGHCONTRASTON)
+      ? GetSysColor(COLOR_MENUTEXT) : RGB(207, 53, 62);
+  const uint32_t ink = 0xff000000u | (GetRValue(color) << 16) |
+                       (GetGValue(color) << 8) | GetBValue(color);
+  auto* pixels = static_cast<uint32_t*>(bits);
+  for (int y = 0; y < size; ++y) {
+    for (int x = 0; x < size; ++x) {
+      const int row = y * kGrid / size;
+      const int column = x * kGrid / size;
+      const bool border = (column == 2 && row >= 3 && row <= 12) ||
+          ((row == 3 || row == 12) && column >= 2 && column <= 6);
+      const bool arrow = ((row == 7 || row == 8) && column >= 5 && column <= 13) ||
+          (row >= 5 && row <= 10 && column == 13 - (std::abs(15 - 2 * row) / 2));
+      pixels[y * size + x] = border || arrow ? ink : 0;
+    }
+  }
+  return icon;
+}
+
 void SaveWindowBounds(HWND window) {
   WINDOWPLACEMENT placement = {sizeof(placement)};
   if (!GetWindowPlacement(window, &placement)) return;
   const RECT& bounds = placement.rcNormalPosition;
-  const DWORD state = placement.showCmd == SW_SHOWMAXIMIZED ? 1 : 0;
   const DWORD values[] = {
       static_cast<DWORD>(bounds.left), static_cast<DWORD>(bounds.top),
       static_cast<DWORD>(bounds.right - bounds.left),
-      static_cast<DWORD>(bounds.bottom - bounds.top), state};
-  constexpr const wchar_t* names[] = {L"X", L"Y", L"Width", L"Height",
-                                      L"State"};
+      static_cast<DWORD>(bounds.bottom - bounds.top)};
+  constexpr const wchar_t* names[] = {L"X", L"Y", L"Width", L"Height"};
   HKEY key = nullptr;
   if (RegCreateKeyExW(HKEY_CURRENT_USER, kWindowStateKey, 0, nullptr, 0,
                       KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS) {
@@ -106,6 +142,26 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_SYSCOMMAND && (wparam & 0xfff0) == SC_MAXIMIZE) {
+    return 0;
+  }
+  if (message == WM_WINDOWPOSCHANGING && !IsIconic(hwnd)) {
+    auto* position = reinterpret_cast<WINDOWPOS*>(lparam);
+    if ((position->flags & SWP_NOSIZE) == 0) {
+      RECT current{};
+      GetWindowRect(hwnd, &current);
+      const bool moving = (position->flags & SWP_NOMOVE) == 0;
+      const int x = moving ? position->x : current.left;
+      const int y = moving ? position->y : current.top;
+      RECT proposed = {x, y,
+          niran::SafeWindowEdge(x, std::max(1, position->cx)),
+          niran::SafeWindowEdge(y, std::max(1, position->cy))};
+      const auto limits = niran::GetWindowSizeLimits(
+          hwnd, MonitorFromRect(&proposed, MONITOR_DEFAULTTONEAREST), true);
+      position->cx = std::min(position->cx, limits.max_width);
+      position->cy = std::min(position->cy, limits.max_height);
+    }
+  }
   if (message == WM_GETMINMAXINFO) {
     auto* limits = reinterpret_cast<MINMAXINFO*>(lparam);
     const auto sizes = niran::GetWindowSizeLimits(
@@ -198,14 +254,15 @@ void FlutterWindow::ShowTrayMenu() {
   if (!windows_backend_) return;
   HMENU menu = CreatePopupMenu();
   if (!menu) return;
-  const bool core = windows_backend_->IsCoreRunning();
   const bool tun = windows_backend_->IsTunRunning();
+  const bool core = tun || windows_backend_->IsCoreRunning();
   const auto proxy = windows_backend_->ProxyState();
   const std::wstring status = core
                                   ? (tun ? L"Status: Core + TUN running"
                                          : L"Status: Core running")
                                   : L"Status: Core stopped";
   AppendMenuW(menu, MF_STRING, kTrayOpen, L"Open niraN");
+  SetMenuDefaultItem(menu, kTrayOpen, FALSE);
   AppendMenuW(menu, MF_STRING | MF_GRAYED, kTrayStatus, status.c_str());
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu,
@@ -219,9 +276,16 @@ void FlutterWindow::ShowTrayMenu() {
                                : MF_UNCHECKED),
               kTrayClearProxy, L"Clear System Proxy");
   AppendMenuW(menu, MF_STRING | (tun ? MF_CHECKED : MF_UNCHECKED), kTrayTun,
-              L"TUN");
+              L"TUN Mode");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, kTrayExit, L"Exit");
+  AppendMenuW(menu, MF_STRING, kTrayExit, kExitLabel);
+  const HBITMAP exit_icon = CreateExitMenuIcon(GetHandle());
+  if (exit_icon) {
+    MENUITEMINFOW exit_style = {sizeof(exit_style)};
+    exit_style.fMask = MIIM_BITMAP;
+    exit_style.hbmpItem = exit_icon;
+    SetMenuItemInfoW(menu, kTrayExit, FALSE, &exit_style);
+  }
   POINT cursor{};
   GetCursorPos(&cursor);
   SetForegroundWindow(GetHandle());
@@ -229,6 +293,7 @@ void FlutterWindow::ShowTrayMenu() {
       menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, cursor.x, cursor.y,
       0, GetHandle(), nullptr);
   DestroyMenu(menu);
+  if (exit_icon) DeleteObject(exit_icon);
   switch (command) {
     case kTrayOpen:
       ShowFromTray();

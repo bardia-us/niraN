@@ -52,7 +52,12 @@ final class WindowsSingBoxProxyConfigBuilder {
         {'type': 'direct', 'tag': 'direct', 'domain_resolver': 'local-dns'},
       ],
       'route': {
-        'default_domain_resolver': {'server': 'bootstrap-dns'},
+        'default_domain_resolver': {
+          'server': 'bootstrap-dns',
+          'strategy': const WindowsSingBoxTunConfigBuilder().dnsStrategy(
+            settings,
+          ),
+        },
         'rules': routing.buildRouteRules(
           settings,
           mode,
@@ -69,11 +74,11 @@ final class WindowsSingBoxProxyConfigBuilder {
   String buildSpeedtest({
     required List<WindowsServerRecord> servers,
     required Map<String, Object?> settings,
-    required List<int> socksPorts,
+    List<int>? socksPorts,
     required List<int> httpPorts,
   }) {
     if (servers.isEmpty ||
-        servers.length != socksPorts.length ||
+        (socksPorts != null && servers.length != socksPorts.length) ||
         servers.length != httpPorts.length) {
       throw const FormatException('Speed-test batch is invalid');
     }
@@ -87,12 +92,13 @@ final class WindowsSingBoxProxyConfigBuilder {
       },
       'inbounds': [
         for (var i = 0; i < servers.length; i++) ...[
-          {
-            'type': 'socks',
-            'tag': 'test-in-$i',
-            'listen': '127.0.0.1',
-            'listen_port': _port(socksPorts[i], 0),
-          },
+          if (socksPorts != null)
+            {
+              'type': 'socks',
+              'tag': 'test-in-$i',
+              'listen': '127.0.0.1',
+              'listen_port': _port(socksPorts[i], 0),
+            },
           {
             'type': 'http',
             'tag': 'test-in-$i-http',
@@ -107,7 +113,12 @@ final class WindowsSingBoxProxyConfigBuilder {
         {'type': 'direct', 'tag': 'direct'},
       ],
       'route': {
-        'default_domain_resolver': {'server': 'local-dns'},
+        'default_domain_resolver': {
+          'server': 'local-dns',
+          'strategy': const WindowsSingBoxTunConfigBuilder().dnsStrategy(
+            settings,
+          ),
+        },
         'rules': [
           {
             'ip_cidr': WindowsRoutingPolicy.localCidrs,
@@ -122,7 +133,10 @@ final class WindowsSingBoxProxyConfigBuilder {
           },
           for (var i = 0; i < servers.length; i++)
             {
-              'inbound': ['test-in-$i', 'test-in-$i-http'],
+              'inbound': [
+                if (socksPorts != null) 'test-in-$i',
+                'test-in-$i-http',
+              ],
               'action': 'route',
               'outbound': 'test-out-$i',
             },
@@ -209,14 +223,11 @@ final class WindowsSingBoxProxyConfigBuilder {
           },
       };
     }
-    if (protocol == 'hysteria2' && (p['obfs'] ?? '').isNotEmpty) {
-      if (p['obfs'] != 'salamander') {
-        throw const FormatException('Unsupported Hysteria2 obfuscation');
+    if (protocol == 'hysteria2') {
+      final password = WindowsCoreSelection.hysteria2SalamanderPassword(p);
+      if (password != null) {
+        result['obfs'] = {'type': 'salamander', 'password': password};
       }
-      result['obfs'] = {
-        'type': 'salamander',
-        'password': p['obfs-password'] ?? p['obfsPassword'] ?? '',
-      };
     }
     if (const ['vless', 'vmess', 'trojan'].contains(protocol) &&
         server.transport != 'tcp') {

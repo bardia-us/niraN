@@ -2,8 +2,8 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$version = '1.14.0'
-$expectedSha256 = '3ffb56267da14e287be48bd10cf7e6505260125bad940b75101fbb4d5d58e5d6'
+$version = '1.14.6'
+$expectedSha256 = 'c298c9c295d320ac838aa284a36121cd6f1450feb6768b56fa4ed59f0d24517b'
 $downloadUrl = "https://github.com/SagerNet/sing-box/releases/download/v$version/sing-box-$version-windows-amd64.zip"
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $destination = Join-Path $repositoryRoot 'windows\sing-box\bin'

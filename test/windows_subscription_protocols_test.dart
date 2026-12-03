@@ -403,7 +403,7 @@ trojan://p@three.example:443?security=tls#Third
 
   test('bundled Xray validates newly supported protocol configs', () async {
     if (!Platform.isWindows) return;
-    final xray = File('windows/xray/bin/xray-v26.7.28.exe');
+    final xray = File('windows/xray/bin/xray-v26.11.9.exe');
     if (!await xray.exists()) return;
     final records = parser.parse('''
 ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwYXNz@ss.example:8388#SS
@@ -439,7 +439,7 @@ hy2://secret@hy.example:443?sni=hy.example#HY2
 
   test('bundled Xray accepts Fragment maxSplit runtime schema', () async {
     if (!Platform.isWindows) return;
-    final xray = File('windows/xray/bin/xray-v26.7.28.exe');
+    final xray = File('windows/xray/bin/xray-v26.11.9.exe');
     if (!await xray.exists()) return;
     final server = parser
         .parse('vless://id@example.com:443?security=tls&type=ws#Fragment')
@@ -476,7 +476,7 @@ hy2://secret@hy.example:443?sni=hy.example#HY2
 
   test('bundled Xray accepts optional QUIC block and Mux schema', () async {
     if (!Platform.isWindows) return;
-    final xray = File('windows/xray/bin/xray-v26.7.28.exe');
+    final xray = File('windows/xray/bin/xray-v26.11.9.exe');
     if (!await xray.exists()) return;
     final server = parser
         .parse('vless://id@example.com:443?security=tls&type=ws#Mux')

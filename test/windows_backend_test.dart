@@ -1245,6 +1245,8 @@ void main() {
         'accentColor': 'blue',
         'darkStyle': 'oled',
         'sidebarRight': true,
+        'subscriptionServersCollapsed': true,
+        'aetherServersCollapsed': true,
       });
       expect(result['accentColor'], 'blue');
       expect(result['darkStyle'], 'oled');
@@ -1258,6 +1260,11 @@ void main() {
       ).initialize();
       expect((loaded['settings'] as Map)['accentColor'], 'blue');
       expect((loaded['settings'] as Map)['sidebarRight'], true);
+      expect(
+        (loaded['settings'] as Map)['subscriptionServersCollapsed'],
+        isTrue,
+      );
+      expect((loaded['settings'] as Map)['aetherServersCollapsed'], isTrue);
       await expectLater(
         backend.updateSettings({'accentColor': 'invalid'}),
         throwsA(isA<PlatformException>()),
@@ -2041,6 +2048,16 @@ void main() {
     expect(inbounds, hasLength(3));
     final tun = inbounds.singleWhere((item) => item['protocol'] == 'tun');
     expect(tun['settings']['autoOutboundsInterface'], 'auto');
+    expect(tun['settings']['autoSystemWfpBlockLeak'], ['misconfigtun']);
+    final dns = (config['outbounds'] as List).singleWhere(
+      (item) => item['tag'] == 'dns-out',
+    );
+    expect(dns['settings'], {
+      'rules': [
+        {'action': 'hijack', 'qType': '1,28'},
+        {'action': 'direct'},
+      ],
+    });
     expect(tun['settings']['autoSystemRoutingTable'], contains('0.0.0.0/0'));
     expect(
       inbounds.map((item) => item['protocol']),
@@ -2364,7 +2381,7 @@ void main() {
       final host = _FakeWindowsHost();
       late WindowsPlatformBackend backend;
       try {
-        await _seedConnectableServer(directory);
+        await _seedConnectableServer(directory, systemProxyEnabled: true);
         backend = WindowsPlatformBackend(
           remoteAccess: _AllowedRemoteAccess(),
           localPortPreflight: (_) async {},
@@ -2657,7 +2674,7 @@ void main() {
     final host = _FakeWindowsHost();
     late WindowsPlatformBackend backend;
     try {
-      await _seedConnectableServer(directory);
+      await _seedConnectableServer(directory, systemProxyEnabled: true);
       backend = WindowsPlatformBackend(
         remoteAccess: _AllowedRemoteAccess(),
         autoStartCore: false,
@@ -2768,6 +2785,153 @@ void main() {
     },
   );
 
+  test(
+    'Xray rejecting one outbound does not fail another in the batch',
+    () async {
+      if (!Platform.isWindows) return;
+      final xray = File('windows/xray/bin/xray-v26.11.9.exe').absolute;
+      expect(xray.existsSync(), isTrue);
+      final directory = await Directory.systemTemp.createTemp(
+        'niran-bad-ping-batch-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      await _seedConnectableServer(directory);
+      final cache = File('${directory.path}\\subscription-cache.json');
+      final stored = jsonDecode(await cache.readAsString()) as Map;
+      final records = stored['servers'] as List;
+      records.add({
+        ...records.first as Map,
+        'id': 'unsupported',
+        'address': '203.0.113.1',
+        'security': 'none',
+        'parameters': {'encryption': 'none'},
+      });
+      await cache.writeAsString(jsonEncode(stored));
+      var rejected = 0;
+      final host = _FakeWindowsHost()
+        ..checkSpeedtestConfig = (path) async {
+          final config = jsonDecode(await File(path).readAsString()) as Map;
+          final inputs = (config['inbounds'] as List).whereType<Map>();
+          final outputs = (config['outbounds'] as List).whereType<Map>();
+          expect(
+            inputs.map((inbound) => inbound['protocol']),
+            everyElement('http'),
+          );
+          expect(inputs.length, outputs.length);
+          final process = await Process.run(xray.path, [
+            'run',
+            '-test',
+            '-c',
+            path,
+          ]);
+          if (process.exitCode != 0) {
+            expect(
+              '${process.stdout}${process.stderr}',
+              contains('vless without TLS'),
+            );
+            rejected++;
+            throw PlatformException(
+              code: 'xray_speedtest_start',
+              message: 'Xray exited during startup (23)',
+            );
+          }
+        };
+      final backend = WindowsPlatformBackend(
+        remoteAccess: _AllowedRemoteAccess(),
+        autoStartCore: false,
+        host: host,
+        dataDirectory: directory,
+        proxyReadinessProbe: (_) async {},
+        realDelayProbe: (_) async => 42,
+      );
+      await backend.initialize();
+      await backend.pingAll();
+      final snapshot = await backend.initialize();
+      final servers = (snapshot['servers'] as List).whereType<Map>();
+      expect(servers.singleWhere((row) => row['id'] == 'server')['ping'], 42);
+      expect(
+        servers.singleWhere((row) => row['id'] == 'unsupported')['status'],
+        'failed',
+      );
+      expect(rejected, 2);
+    },
+  );
+  test('manual ping can finish while the bulk ping is still running', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'niran-bulk-manual-ping-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    await _seedConnectableServer(directory);
+    final batchStarted = Completer<void>();
+    final finishBatch = Completer<int>();
+    var probes = 0;
+    final backend = WindowsPlatformBackend(
+      remoteAccess: _AllowedRemoteAccess(),
+      autoStartCore: false,
+      host: _FakeWindowsHost(),
+      dataDirectory: directory,
+      proxyReadinessProbe: (_) async {},
+      realDelayProbe: (_) {
+        if (++probes == 1) {
+          batchStarted.complete();
+          return finishBatch.future;
+        }
+        return Future.value(77);
+      },
+    );
+    await backend.initialize();
+    final batch = backend.pingAll();
+    try {
+      await batchStarted.future.timeout(const Duration(seconds: 3));
+      await backend.pingServer('server').timeout(const Duration(seconds: 3));
+      expect(probes, 2);
+    } finally {
+      finishBatch.complete(91);
+      await batch;
+    }
+    final snapshot = await backend.initialize();
+    final server = (snapshot['servers'] as List).whereType<Map>().singleWhere(
+      (item) => item['id'] == 'server',
+    );
+    expect(server['ping'], 77);
+  });
+  test('different manual pings enter the measurement concurrently', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'niran-parallel-ping-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    await _seedConnectableServer(directory);
+    final cache = File('${directory.path}\\subscription-cache.json');
+    final root = jsonDecode(await cache.readAsString()) as Map;
+    final records = root['servers'] as List;
+    records.add({...records.first as Map, 'id': 'second', 'name': 'Second'});
+    await cache.writeAsString(jsonEncode(root));
+    final entered = <int>[];
+    final bothEntered = Completer<void>();
+    final finish = Completer<int>();
+    final backend = WindowsPlatformBackend(
+      remoteAccess: _AllowedRemoteAccess(),
+      autoStartCore: false,
+      host: _FakeWindowsHost(),
+      dataDirectory: directory,
+      proxyReadinessProbe: (_) async {},
+      realDelayProbe: (port) {
+        entered.add(port);
+        if (entered.length == 2) bothEntered.complete();
+        return finish.future;
+      },
+    );
+    await backend.initialize();
+    final first = backend.pingServer('server');
+    final second = backend.pingServer('second');
+    try {
+      await bothEntered.future.timeout(const Duration(seconds: 3));
+      expect(entered.toSet(), hasLength(2));
+    } finally {
+      finish.complete(42);
+      await Future.wait([first, second]);
+    }
+  });
   test('repeated Xray log lines are throttled in the UI log buffer', () async {
     final directory = await Directory.systemTemp.createTemp(
       'niraN-log-dedup-test-',
@@ -3256,6 +3420,97 @@ void main() {
     }
   });
 
+  test(
+    'System Proxy and TUN choices survive exit and startup recovery',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'niran-proxy-pref-',
+      );
+      try {
+        final host = _FakeWindowsHost()..proxyState = 'clear';
+        WindowsPlatformBackend open(_FakeWindowsHost host) =>
+            WindowsPlatformBackend(
+              remoteAccess: _AllowedRemoteAccess(),
+              autoStartCore: false,
+              localPortPreflight: (_) async {},
+              host: host,
+              dataDirectory: directory,
+              proxyReadinessProbe: (_) async {},
+            );
+        final first = open(host);
+        final fresh = await first.initialize();
+        expect(fresh['settings']['systemProxyEnabled'], isFalse);
+        await _seedConnectableServer(directory);
+        final original = open(host);
+        await original.initialize();
+        await original.updateSettings({'tunEnabled': true});
+        await original.connect('server');
+        await original.setSystemProxy();
+        await original.exitApplication();
+        // Native tray shutdown releases the temporary Windows proxy.
+        await host.disableSystemProxy();
+        expect(host.proxyState, 'clear');
+
+        final reopened = open(host);
+        final restored = await reopened.initialize();
+        expect(restored['settings']['tunEnabled'], isTrue);
+        expect(restored['settings']['systemProxyEnabled'], isTrue);
+        expect(restored['settings']['systemProxyState'], 'clear');
+        await reopened.connect('server');
+        expect(host.proxyState, 'niran');
+        expect(restored['settings']['systemProxyState'], 'niran');
+        await reopened.clearSystemProxy();
+        await reopened.exitApplication();
+        final cleared = await open(host).initialize();
+        expect(cleared['settings']['systemProxyEnabled'], isFalse);
+        expect(cleared['settings']['tunEnabled'], isTrue);
+      } finally {
+        await directory.delete(recursive: true);
+      }
+    },
+  );
+
+  test(
+    'rapid network edits use latest values and restart at most once',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'niran-setting-batch-',
+      );
+      final host = _FakeWindowsHost();
+      final backend = WindowsPlatformBackend(
+        remoteAccess: _AllowedRemoteAccess(),
+        autoStartCore: false,
+        localPortPreflight: (_) async {},
+        host: host,
+        dataDirectory: directory,
+        proxyReadinessProbe: (_) async {},
+      );
+      try {
+        await _seedConnectableServer(directory);
+        await backend.initialize();
+        await backend.connect('server');
+        host.calls.clear();
+
+        await Future.wait([
+          backend.updateSettings({'muxEnabled': true}),
+          backend.updateSettings({'muxEnabled': false}),
+        ]);
+        expect(host.calls, isNot(contains('stop')));
+
+        final results = await Future.wait([
+          backend.updateSettings({'muxEnabled': true}),
+          backend.updateSettings({'muxConcurrency': 16}),
+        ]);
+        expect(host.calls.where((call) => call == 'stop'), hasLength(1));
+        expect(results.last['muxEnabled'], isTrue);
+        expect(results.last['muxConcurrency'], 16);
+      } finally {
+        await backend.disconnect();
+        await directory.delete(recursive: true);
+      }
+    },
+  );
+
   test('Clear System Proxy leaves Xray and local proxies running', () async {
     final directory = await Directory.systemTemp.createTemp(
       'niraN-clear-proxy-test-',
@@ -3392,7 +3647,7 @@ void main() {
         message: 'enable failed',
       );
     try {
-      await _seedConnectableServer(directory);
+      await _seedConnectableServer(directory, systemProxyEnabled: true);
       final backend = WindowsPlatformBackend(
         remoteAccess: _AllowedRemoteAccess(),
         autoStartCore: false,
@@ -3460,7 +3715,7 @@ void main() {
   });
 
   test('official bundled Xray accepts a generated Windows config', () async {
-    final xray = File('windows/xray/bin/xray-v26.7.28.exe');
+    final xray = File('windows/xray/bin/xray-v26.11.9.exe');
     if (!await xray.exists()) return;
     final directory = await Directory.systemTemp.createTemp('niraN-xray-test-');
     final config = File('${directory.path}\\config.json');
@@ -3513,7 +3768,7 @@ void main() {
   });
 
   test('official bundled Xray accepts the Windows TUN schema', () async {
-    final xray = File('windows/xray/bin/xray-v26.7.28.exe');
+    final xray = File('windows/xray/bin/xray-v26.11.9.exe');
     if (!await xray.exists()) return;
     final directory = await Directory.systemTemp.createTemp(
       'niraN-xray-tun-test-',
@@ -3584,7 +3839,10 @@ Map<String, Object?> _settings() => {
   'preferIpv6': false,
 };
 
-Future<void> _seedConnectableServer(Directory directory) async {
+Future<void> _seedConnectableServer(
+  Directory directory, {
+  bool systemProxyEnabled = false,
+}) async {
   final server = WindowsServerRecord(
     id: 'server',
     name: 'Server',
@@ -3608,7 +3866,11 @@ Future<void> _seedConnectableServer(Directory directory) async {
     jsonEncode({
       'selectedId': server.id,
       'hiddenIds': <String>[],
-      'settings': {'routingMode': 'global', 'ipCheckUrl': ''},
+      'settings': {
+        'routingMode': 'global',
+        'ipCheckUrl': '',
+        'systemProxyEnabled': systemProxyEnabled,
+      },
       'openCount': 0,
     }),
   );
@@ -3652,6 +3914,7 @@ final class _FakeWindowsHost
   Object? coreVersionFailure;
   bool tunFrontendRunning = false;
   String? lastXrayConfig;
+  Future<void> Function(String)? checkSpeedtestConfig;
 
   @override
   Future<Map<dynamic, dynamic>> getBuildConfig() async => {
@@ -3806,10 +4069,11 @@ final class _FakeWindowsHost
   @override
   Future<void> startSpeedtestXray(String configPath) async {
     calls.add('startSpeedtest');
+    await checkSpeedtestConfig?.call(configPath);
   }
 
   @override
-  Future<void> stopSpeedtestXray() async {
+  Future<void> stopSpeedtestXray({String? configPath}) async {
     calls.add('stopSpeedtest');
   }
 }

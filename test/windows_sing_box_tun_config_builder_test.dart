@@ -133,7 +133,7 @@ void main() {
 
   test('generated config passes the pinned sing-box binary check', () async {
     if (!Platform.isWindows) return;
-    final binary = File(r'windows\sing-box\bin\sing-box-v1.14.0.exe');
+    final binary = File(r'windows\sing-box\bin\sing-box-v1.14.6.exe');
     if (!await binary.exists()) return;
     final directory = await Directory.systemTemp.createTemp('niran-sb-test-');
     try {

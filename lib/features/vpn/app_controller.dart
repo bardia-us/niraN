@@ -30,10 +30,12 @@ class AppController extends AsyncNotifier<AppSnapshot> {
   StreamSubscription<Map<dynamic, dynamic>>? _events;
   Future<void>? _logsRefresh;
   Future<void>? _subscriptionRefresh;
-  Future<int>? _tcpPingOperation;
+  final _tcpPingOperations = <String, Future<int>>{};
   final Map<String, Future<void>> _activeActions = {};
   final Map<String, DateTime> _lastActionStarted = {};
   int _settingsRevision = 0;
+  NativeSettings? _confirmedSettings;
+  final _pendingSettingsEdits = <int, Map<String, Object?>>{};
 
   @override
   Future<AppSnapshot> build() async {
@@ -200,28 +202,18 @@ class AppController extends AsyncNotifier<AppSnapshot> {
       _runExclusiveAction('connection', NirangNative.restartService);
 
   Future<void> pingServer(String id) =>
-      _runExclusiveAction('ping', () => _pingServerOnce(id));
-
-  Future<void> _pingServerOnce(String id) async {
-    _set((value) => value.copyWith(isPinging: true));
-    try {
-      await NirangNative.pingServer(id);
-    } finally {
-      // The native future completes only after the latency operation has
-      // finished. Do not rely solely on the optional completion event: event
-      // delivery can be interrupted while the operation itself succeeds.
-      _set((value) => value.copyWith(isPinging: false));
-    }
-  }
+      _runExclusiveAction('ping:$id', () => NirangNative.pingServer(id));
 
   Future<int> tcpPingServer(String id) {
-    final active = _tcpPingOperation;
+    final active = _tcpPingOperations[id];
     if (active != null) return active;
     late final Future<int> request;
     request = NirangNative.tcpPingServer(id).whenComplete(() {
-      if (identical(_tcpPingOperation, request)) _tcpPingOperation = null;
+      if (identical(_tcpPingOperations[id], request)) {
+        _tcpPingOperations.remove(id);
+      }
     });
-    _tcpPingOperation = request;
+    _tcpPingOperations[id] = request;
     return request;
   }
 
@@ -306,31 +298,30 @@ class AppController extends AsyncNotifier<AppSnapshot> {
   Future<void> setSystemProxy() =>
       _runExclusiveAction('systemProxy', NirangNative.setSystemProxy);
 
-  Future<void> updateSettings(Map<String, Object?> values) {
-    if (values.keys.any(_networkSettingKeys.contains)) {
-      return _runExclusiveAction(
-        'connection',
-        () => _updateSettingsOnce(values),
-      );
+  Future<void> updateSettings(Map<String, Object?> values) async {
+    _confirmedSettings ??= _current?.settings ?? const NativeSettings();
+    final revision = ++_settingsRevision;
+    final edits = Map<String, Object?>.of(values);
+    _pendingSettingsEdits[revision] = edits;
+    _renderSettings();
+    try {
+      final settings = await NirangNative.updateSettings(edits);
+      if (revision == _settingsRevision) {
+        _confirmedSettings = NativeSettings.fromMap(settings);
+      }
+    } finally {
+      _pendingSettingsEdits.remove(revision);
+      if (ref.mounted) _renderSettings();
     }
-    return _updateSettingsOnce(values);
   }
 
-  Future<void> _updateSettingsOnce(Map<String, Object?> values) async {
-    final previous = _current?.settings ?? const NativeSettings();
-    final revision = ++_settingsRevision;
-    _set((value) => value.copyWith(settings: previous.withUpdates(values)));
-    try {
-      final map = await NirangNative.updateSettings(values);
-      if (revision == _settingsRevision) {
-        _set((value) => value.copyWith(settings: NativeSettings.fromMap(map)));
-      }
-    } catch (_) {
-      if (revision == _settingsRevision) {
-        _set((value) => value.copyWith(settings: previous));
-      }
-      rethrow;
+  void _renderSettings() {
+    var settings = _confirmedSettings;
+    if (settings == null) return;
+    for (final edits in _pendingSettingsEdits.values) {
+      settings = settings!.withUpdates(edits);
     }
+    _set((value) => value.copyWith(settings: settings));
   }
 
   Future<void> _runExclusiveAction(
@@ -355,8 +346,10 @@ class AppController extends AsyncNotifier<AppSnapshot> {
   }
 
   Future<void> resetSettings() => updateSettings(const {
-    'systemProxyEnabled': true,
+    'systemProxyEnabled': false,
     'tunEnabled': false,
+    'subscriptionServersCollapsed': false,
+    'aetherServersCollapsed': false,
     'routingMode': 'bypassIran',
     'customDomains': '',
     'customIps': '',
@@ -488,10 +481,8 @@ class AppController extends AsyncNotifier<AppSnapshot> {
           ),
         );
       case 'settings':
-        _set(
-          (value) =>
-              value.copyWith(settings: NativeSettings.fromMap(_map(data))),
-        );
+        _confirmedSettings = NativeSettings.fromMap(_map(data));
+        _renderSettings();
       case 'trafficUpdated':
         _set(
           (value) => value.copyWith(traffic: TrafficUsage.fromMap(_map(data))),
@@ -544,55 +535,6 @@ class AppController extends AsyncNotifier<AppSnapshot> {
     deletedServerCount: _number(map['deletedServerCount']),
   );
 }
-
-const _networkSettingKeys = <String>{
-  'localBypassMode',
-  'tunEnabled',
-  'routingMode',
-  'customDomains',
-  'customIps',
-  'enableLocalDns',
-  'enableFakeDns',
-  'directDnsEnabled',
-  'remoteDns',
-  'directDnsAddress',
-  'vpnDns',
-  'vpnInterfaceAddress',
-  'vpnInterfaceIpv6Address',
-  'localSocksPort',
-  'localHttpPort',
-  'vpnMtu',
-  'domainStrategy',
-  'sniffingEnabled',
-  'routeOnly',
-  'blockQuic',
-  'muxEnabled',
-  'muxConcurrency',
-  'muxXudpConcurrency',
-  'muxQuicHandling',
-  'enableIpv6',
-  'preferIpv6',
-  'enableUdp',
-  'allowLanConnections',
-  'localListenAddress',
-  'sniffingType',
-  'xrayLogLevel',
-  'fragmentEnabled',
-  'fragmentPackets',
-  'fragmentLength',
-  'fragmentInterval',
-  'fragmentMaxSplit',
-  'domesticDns',
-  'dnsQueryStrategy',
-  'dnsParallelQuery',
-  'dnsServeStale',
-  'directTargetStrategy',
-  'proxyTargetStrategy',
-  'proxyDialStrategy',
-  'happyEyeballs',
-  'defaultFingerprint',
-  'defaultUserAgent',
-};
 
 Map<dynamic, dynamic> _map(dynamic value) => value is Map ? value : const {};
 int _number(dynamic value) =>

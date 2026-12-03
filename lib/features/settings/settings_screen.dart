@@ -565,7 +565,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ListTile(
               leading: const Icon(Icons.account_tree_outlined),
               title: Text(context.s('domainStrategy')),
-              subtitle: Text(settings.domainStrategy),
+              subtitle: Text(
+                settings.bypassIran && settings.domainStrategy == 'AsIs'
+                    ? context.s('domainStrategyIranAuto')
+                    : settings.domainStrategy,
+              ),
               onTap: () => _chooseValue(
                 context,
                 title: context.s('domainStrategy'),

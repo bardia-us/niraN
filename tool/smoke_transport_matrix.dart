@@ -11,7 +11,7 @@ Future<void> main() async {
   final properties = File('windows/local.properties');
   final xray = [
     File('build/windows/x64/runner/Release/xray/xray.exe'),
-    File('windows/xray/bin/xray-v26.7.28.exe'),
+    File('windows/xray/bin/xray-v26.11.9.exe'),
   ].firstWhere((file) => file.existsSync(), orElse: () => File(''));
   final endpoint = _subscriptionEndpoint(properties);
   if (endpoint == null || !xray.existsSync()) {

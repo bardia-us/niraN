@@ -23,6 +23,10 @@ void main() {
                   ),
                 )
                 as Map;
+        expect(
+          root['routing']['domainStrategy'],
+          mode == 'bypassIran' ? 'IPIfNonMatch' : 'AsIs',
+        );
         final rules = ((root['routing'] as Map)['rules'] as List).cast<Map>();
         final local = rules.indexWhere(
           (r) => (r['ip'] as List?)?.contains('192.168.0.0/16') == true,
@@ -112,11 +116,51 @@ void main() {
       },
     );
   }
+  test(
+    'Xray Iran bypass bounds DNS waits and keeps default fallback proxied',
+    () {
+      Map build(String remoteDns, {required bool bypassIran}) =>
+          jsonDecode(
+                const WindowsXrayConfigBuilder().build(
+                  server: server,
+                  settings: {'remoteDns': remoteDns, 'bypassIran': bypassIran},
+                  iranCidrs: const ['2.144.0.0/14'],
+                ),
+              )
+              as Map;
+      const google = 'https://dns.google/dns-query';
+      const custom = 'https://resolver.example/dns-query';
+      final enabled = build(google, bypassIran: true);
+      expect(enabled['routing']['domainStrategy'], 'IPIfNonMatch');
+      expect(enabled['dns']['tag'], 'remote-dns');
+      expect((enabled['routing']['rules'] as List).cast<Map>().first, {
+        'type': 'field',
+        'inboundTag': ['remote-dns'],
+        'outboundTag': 'proxy',
+      });
+      expect((enabled['dns']['servers'] as List).skip(1), [
+        {'address': google, 'timeoutMs': 1000},
+        {'address': 'https://1.1.1.1/dns-query', 'timeoutMs': 1000},
+      ]);
+      expect(
+        (build(custom, bypassIran: true)['dns']['servers'] as List).skip(1),
+        [
+          {'address': custom, 'timeoutMs': 1000},
+        ],
+      );
+      expect(
+        build(google, bypassIran: false)['dns']['servers'],
+        contains(google),
+      );
+    },
+  );
+
   test('Iran and custom bypass can coexist and disable independently', () {
     for (final iran in [true, false]) {
       final settings = <String, Object?>{
         'routingMode': 'global',
         'bypassIran': iran,
+        'domainStrategy': 'IPIfNonMatch',
         'customRulesEnabled': true,
         'customDomains': 'domain:example.net',
         'customIps': '203.0.113.0/24',
@@ -130,6 +174,7 @@ void main() {
                 ),
               )
               as Map;
+      expect(xray['routing']['domainStrategy'], 'IPIfNonMatch');
       final xr = ((xray['routing'] as Map)['rules'] as List).cast<Map>();
       expect(
         xr.any((r) => (r['ip'] as List?)?.contains('2.144.0.0/14') == true),

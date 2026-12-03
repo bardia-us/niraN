@@ -73,7 +73,7 @@ final class WindowsSingBoxTunConfigBuilder {
         'find_process': true,
         'default_domain_resolver': {
           'server': 'bootstrap-dns',
-          'strategy': _dnsStrategy(settings),
+          'strategy': dnsStrategy(settings),
         },
         'rules': buildRouteRules(
           settings,
@@ -188,7 +188,7 @@ final class WindowsSingBoxTunConfigBuilder {
           {...customDnsDomains, 'action': 'route', 'server': 'direct-dns'},
       ],
       'final': 'remote-dns',
-      'strategy': _dnsStrategy(settings),
+      'strategy': dnsStrategy(settings),
       'timeout': '5s',
     };
   }
@@ -363,7 +363,7 @@ final class WindowsSingBoxTunConfigBuilder {
     return values.isEmpty ? '' : values.first;
   }
 
-  String _dnsStrategy(Map<String, Object?> settings) {
+  String dnsStrategy(Map<String, Object?> settings) {
     if (!_bool(settings, 'enableIpv6', true)) return 'ipv4_only';
     final configured = '${settings['dnsQueryStrategy'] ?? 'Auto'}';
     return switch (configured) {

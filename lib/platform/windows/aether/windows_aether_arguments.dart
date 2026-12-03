@@ -27,14 +27,14 @@ class WindowsAetherArguments {
       add('--scan', o.text('scan'));
       add('--ip', o.text('ipFamily'));
       add('--dns', o.text('dns'));
-      add('--exit-loc', o.text('exitLocation'));
       add('--keepalive', '${o.toJson()['keepalive']}');
       if (!h2 && o.text('obfuscation') != 'auto') {
         add('--noize', o.text('obfuscation'));
       }
       if (o.overMasque) {
         args.add('--tls-verify');
-        add('--masque-sni', o.text('masqueSni', 'www.cloudflare.com'));
+        final sni = o.text('masqueSni').trim();
+        add('--masque-sni', sni.isEmpty ? 'www.cloudflare.com' : sni);
         if (h2) args.add('--h2');
         if (h2 && o.enabled('fragment')) {
           args.add('--fragment');

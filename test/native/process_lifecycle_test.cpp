@@ -23,8 +23,17 @@ int wmain(int argc, wchar_t**) {
   for (int round = 0; round < 6; ++round) {
     niran::XrayProcessManager manager;
     std::wstring error;
-    if (!manager.Start(executable, config, &error, L"Lifecycle test helper")) {
+    const bool tun_mode = round % 2 == 0;
+    if (!manager.Start(executable, config, &error, L"Lifecycle test helper",
+                       tun_mode)) {
       std::fwprintf(stderr, L"Start failed: %ls\n", error.c_str());
+      result = 1;
+      break;
+    }
+    if (!manager.IsRunning() ||
+        manager.IsRunning(/*require_tun=*/true) != tun_mode) {
+      std::fputs("Tray TUN status does not match the running process mode\n",
+                 stderr);
       result = 1;
       break;
     }
@@ -43,7 +52,8 @@ int wmain(int argc, wchar_t**) {
     while (ready.load() != 4) std::this_thread::yield();
     go = true;
     for (auto& caller : callers) caller.join();
-    if (failed.load() || manager.IsRunning()) {
+    if (failed.load() || manager.IsRunning() ||
+        manager.IsRunning(/*require_tun=*/true)) {
       std::fprintf(stderr, "Concurrent stop failed at round %d\n", round);
       result = 1;
       break;

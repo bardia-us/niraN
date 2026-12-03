@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/services.dart';
 
 import '../../core/platform/platform_backend.dart';
@@ -125,7 +126,7 @@ final class WindowsPlatformBackend
   bool _connectionRequestPending = false;
   Future<void>? _disconnectRequest;
   final Future<void> Function(WindowsServerRecord)? _customCorePreflight;
-  WindowsAetherSession? _customProbeSession;
+  final _customProbeSessions = <WindowsAetherSession>{};
 
   @override
   Future<Map<dynamic, dynamic>> getAetherProfile(String id) async =>
@@ -286,13 +287,17 @@ final class WindowsPlatformBackend
   int _pingGeneration = 0;
   Completer<void> _pingCancellation = Completer<void>();
   int _nextPingGeneration() {
-    if (_customProbeSession != null) unawaited(_customProbeSession!.stop());
+    for (final session in _customProbeSessions) {
+      unawaited(session.stop().catchError((Object _) {}));
+    }
     if (!_pingCancellation.isCompleted) _pingCancellation.complete();
     _pingCancellation = Completer<void>();
     return ++_pingGeneration;
   }
 
   Future<void>? _activePingOperation;
+  final _manualPings = <String, Future<void>>{};
+  final _manualResultsDuringBatch = <String>{};
   String _coreVersion = 'Unavailable';
   String? _coreVersionMismatch;
   String _singBoxVersion = 'Unavailable';
@@ -302,6 +307,9 @@ final class WindowsPlatformBackend
   Map<String, Object?> _connection = _disconnectedConnection();
   Timer? _monitor;
   Timer? _subscriptionTimer;
+  Timer? _settingsDebounce;
+  Completer<Map<dynamic, dynamic>>? _pendingSettings;
+  final _pendingSettingsValues = <String, Object?>{};
   StreamSubscription<String>? _traySubscription;
   bool _initialized = false;
   bool _transitioning = false;
@@ -356,8 +364,7 @@ final class WindowsPlatformBackend
   File get _subscriptionFile =>
       File('${_dataDirectory.path}\\subscription-cache.json');
   File get _xrayConfigFile => File('${_dataDirectory.path}\\xray\\config.json');
-  File get _speedtestConfigFile =>
-      File('${_dataDirectory.path}\\xray\\speedtest.json');
+
   File get _tunConfigFile => File('${_dataDirectory.path}\\sing-box\\tun.json');
   List<String> get _protectedCorePaths {
     final executableDirectory = File(Platform.resolvedExecutable).parent.path;
@@ -424,8 +431,12 @@ final class WindowsPlatformBackend
   }
 
   Future<void> _completeStartup() async {
+    // A hidden window may stop producing raster timings. Core startup still
+    // needs to run even if the user switches away before Home is drawn.
     final ready = _startupReady;
-    if (ready != null) await ready;
+    if (ready != null) {
+      await ready.timeout(const Duration(seconds: 3), onTimeout: () {});
+    }
     _scheduleSubscriptionUpdates();
     StartupTrace.mark(StartupPhase.accessRefreshStarted);
     try {
@@ -1155,9 +1166,7 @@ final class WindowsPlatformBackend
             '(total ${timing.elapsedMilliseconds}ms)',
       );
     }
-    if (_systemProxyEnabled) {
-      await _host.enableSystemProxy(_localHttpPort);
-    }
+    await _applySavedSystemProxy();
   }
 
   Future<void> _deleteRuntimeConfig(File file) async {
@@ -1279,31 +1288,35 @@ final class WindowsPlatformBackend
   }
 
   @override
-  Future<void> clearSystemProxy() async {
+  Future<void> clearSystemProxy() => _withServerMutation(() async {
     await _host.clearSystemProxy();
+    _settings['systemProxyEnabled'] = false;
     await _syncSystemProxyState(emit: false);
     await _persistState();
     _emit('settings', _settings);
     _log('info', 'Windows System Proxy was cleared');
     await _modeFeedback('System Proxy', false);
-  }
+  });
 
   @override
-  Future<void> setSystemProxy() async {
+  Future<void> setSystemProxy() => _withServerMutation(() async {
     if (_connection['state'] != 'connected') {
       throw _platformError('not_connected', 'Connect niraN Core first');
     }
     await _awaitProxyPort(_localHttpPort);
     await _host.enableSystemProxy(_localHttpPort);
+    _settings['systemProxyEnabled'] = true;
     await _syncSystemProxyState(emit: false);
     await _persistState();
     _emit('settings', _settings);
     _log('info', 'Windows System Proxy was set to niraN');
     await _modeFeedback('System Proxy', true);
-  }
+  });
 
   @override
-  Future<void> restartService() async {
+  Future<void> restartService() => _withConnectionMutation(_restartService);
+
+  Future<void> _restartService() async {
     final server = _activeServer;
     if (_connection['state'] != 'connected' || server == null) {
       throw _platformError('not_connected', 'niraN is not connected');
@@ -1346,7 +1359,7 @@ final class WindowsPlatformBackend
       _monitor?.cancel();
       _nextPingGeneration();
       _resetTestingPings();
-      await _stopCorePipeline(preserveSystemProxyPreference: true);
+      await _stopCorePipeline();
       if (epoch != _connectionEpoch) {
         throw _platformError('cancelled', 'Connection cancelled');
       }
@@ -1391,26 +1404,32 @@ final class WindowsPlatformBackend
         _queryEnabled(server.parameters['allow_insecure'])) {
       _log(
         'warning',
-        'allowInsecure is preserved for share export but Xray 26.7.28 '
+        'allowInsecure is preserved for share export but Xray '
             'does not support it; certificate verification remains enabled',
       );
     }
   }
 
   @override
-  Future<void> pingServer(String id) =>
-      _runExclusivePing(() => _pingServerOnce(id));
+  Future<void> pingServer(String id) => _manualPings.putIfAbsent(id, () async {
+    if (_activePingOperation != null) _manualResultsDuringBatch.add(id);
+    try {
+      await _pingServerOnce(id);
+      await _persistPingResults();
+    } finally {
+      _manualPings.remove(id);
+    }
+  });
 
   Future<void> _pingServerOnce(String id) async {
     final server = _server(id);
     if (server == null) throw _platformError('not_found', 'Server not found');
-    final generation = _nextPingGeneration();
+    final generation = _pingGeneration;
     if (_tunEnabled && _connection['state'] == 'connected') {
-      await _runTunSafeLatencyBatch([server], generation);
+      await _runTunSafeLatencyBatch([server], generation, manual: true);
     } else {
-      await _runRealDelayBatch([server], generation);
+      await _runRealDelayBatch([server], generation, manual: true);
     }
-    if (generation == _pingGeneration) _emit('pingCompleted', true);
   }
 
   @override
@@ -1449,10 +1468,18 @@ final class WindowsPlatformBackend
   }
 
   @override
-  Future<void> pingAll() => _runExclusivePing(_pingAllOnce);
+  Future<void> pingAll() => _runExclusivePing(() async {
+    _manualResultsDuringBatch
+      ..clear()
+      ..addAll(_manualPings.keys);
+    await _pingAllOnce();
+  });
+
+  bool _canPublishPing(WindowsServerRecord server, bool manual) =>
+      manual || !_manualResultsDuringBatch.contains(server.id);
 
   Future<void> _pingAllOnce() async {
-    final generation = _nextPingGeneration();
+    final generation = _pingGeneration;
     final visible = _visibleServers;
     final candidates = [
       ...visible.where((s) => s.customProfile?.kind != 'aether'),
@@ -1462,6 +1489,7 @@ final class WindowsPlatformBackend
     // independently instead of waiting for a whole group of slow probes.
     const batchSize = 256;
     for (final server in candidates) {
+      if (!_canPublishPing(server, false)) continue;
       server
         ..pingMs = null
         ..pingStatus = 'testing';
@@ -1496,9 +1524,12 @@ final class WindowsPlatformBackend
 
   Future<void> _runTunSafeLatencyBatch(
     List<WindowsServerRecord> servers,
-    int generation,
-  ) async {
+    int generation, {
+    bool manual = false,
+  }) async {
+    final expired = <int>{};
     for (final server in servers) {
+      if (!_canPublishPing(server, manual)) continue;
       server
         ..pingMs = null
         ..pingStatus = 'testing';
@@ -1509,6 +1540,7 @@ final class WindowsPlatformBackend
       generation,
       (index) async {
         final server = servers[index];
+        if (!_canPublishPing(server, manual)) return;
         final activeId = _connection['serverId']?.toString();
         final delay = server.id == activeId
             ? server.customProfile?.kind == 'aether'
@@ -1517,15 +1549,22 @@ final class WindowsPlatformBackend
             : server.isCustom
             ? await _measureCustomLatency(server, generation)
             : await tcpPingServer(server.id);
-        if (generation != _pingGeneration) return;
+        if (generation != _pingGeneration ||
+            expired.contains(index) ||
+            !_canPublishPing(server, manual)) {
+          return;
+        }
         server
           ..pingMs = delay > 0 ? delay : null
           ..pingStatus = windowsDelayStatus(delay);
         _emitPing(server);
       },
       onTimeout: (index) {
+        expired.add(index);
         final server = servers[index];
-        if (generation != _pingGeneration) return;
+        if (generation != _pingGeneration || !_canPublishPing(server, manual)) {
+          return;
+        }
         server
           ..pingMs = null
           ..pingStatus = 'timeout';
@@ -1539,10 +1578,12 @@ final class WindowsPlatformBackend
     int generation,
     Future<void> Function(int index) run, {
     void Function(int)? onTimeout,
+    int? maxWorkers,
   }) async {
     var next = 0;
     final cancelled = _pingCancellation.future;
-    final concurrency = _integerSetting('realPingConcurrency', 16).clamp(1, 32);
+    final concurrency =
+        maxWorkers ?? _integerSetting('realPingConcurrency', 16).clamp(1, 32);
     await Future.wait([
       for (var worker = 0; worker < min(length, concurrency); worker++)
         () async {
@@ -1562,8 +1603,10 @@ final class WindowsPlatformBackend
 
   Future<void> _runRealDelayBatch(
     List<WindowsServerRecord> servers,
-    int generation,
-  ) async {
+    int generation, {
+    bool manual = false,
+  }) async {
+    servers = servers.where((s) => _canPublishPing(s, manual)).toList();
     final custom = servers.where((s) => s.isCustom).toList();
     servers = servers.where((s) => !s.isCustom).toList();
     for (final core in WindowsProxyCore.values) {
@@ -1592,127 +1635,169 @@ final class WindowsPlatformBackend
         }
       }
       if (compatible.isNotEmpty) {
-        await _runRealDelayCoreBatch(compatible, generation, core);
+        await _runRealDelayCoreBatch(
+          compatible,
+          generation,
+          core,
+          manual: manual,
+        );
       }
     }
     for (final server in custom) {
       if (generation != _pingGeneration) return;
-      await _runCustomLatency(server, generation);
+      await _runCustomLatency(server, generation, manual: manual);
     }
   }
 
   Future<void> _runRealDelayCoreBatch(
     List<WindowsServerRecord> servers,
     int generation,
-    WindowsProxyCore core,
-  ) async {
+    WindowsProxyCore core, {
+    required bool manual,
+    int? recoveryWorkerBudget,
+  }) async {
+    if (generation != _pingGeneration) return;
+    servers = servers
+        .where((server) => _canPublishPing(server, manual))
+        .toList();
     if (servers.isEmpty) return;
-    var acceptResults = true;
-    for (final server in servers) {
+
+    void publish(int index, int? delay, String status) {
+      final server = servers[index];
+      if (generation != _pingGeneration || !_canPublishPing(server, manual)) {
+        return;
+      }
       server
-        ..pingMs = null
-        ..pingStatus = 'testing';
+        ..pingMs = delay
+        ..pingStatus = status;
       _emitPing(server);
     }
-    final ports = await _reserveTestPorts(servers.length * 2);
-    final socksPorts = ports.take(servers.length).toList(growable: false);
-    final httpPorts = ports.skip(servers.length).toList(growable: false);
+
+    Directory? directory;
+    String? startedConfig;
+    var splitBatch = false;
+    final expired = <int>{};
+    for (var index = 0; index < servers.length; index++) {
+      publish(index, null, 'testing');
+    }
     try {
-      await (() async {
-        await _speedtestConfigFile.parent.create(recursive: true);
-        await _speedtestConfigFile.writeAsString(
-          (core == WindowsProxyCore.singBox
-              ? _singBoxConfigBuilder.buildSpeedtest(
-                  servers: servers.map(_applyProfileOverride).toList(),
-                  settings: _settings,
-                  socksPorts: socksPorts,
-                  httpPorts: httpPorts,
-                )
-              : _configBuilder.buildSpeedtest(
-                  servers: servers.map(_applyProfileOverride).toList(),
-                  settings: _settings,
-                  socksPorts: socksPorts,
-                  httpPorts: httpPorts,
-                )),
-          flush: true,
-        );
-        final coreTiming = Stopwatch()..start();
-        if (core == WindowsProxyCore.singBox) {
-          await _host.startSpeedtestSingBox(_speedtestConfigFile.path);
-        } else {
-          await _host.startSpeedtestXray(_speedtestConfigFile.path);
-        }
-        if (generation != _pingGeneration) return;
-        _log(
-          'info',
-          'Latency timing: test Core started ${coreTiming.elapsedMilliseconds}ms',
-        );
-        await Future.any<void>([
-          Future.wait(
-            httpPorts.map(_awaitProxyPort),
-          ).timeout(const Duration(seconds: 4)).then((_) {}),
-          _pingCancellation.future,
-        ]);
-        if (generation != _pingGeneration) return;
-        _log(
-          'info',
-          'Latency timing: proxies ready ${coreTiming.elapsedMilliseconds}ms',
-        );
-        // Match v2rayN's Realping lifecycle: Core startup and listener readiness
-        // are outside the measured request, followed by a very short warm-up.
-        await Future<void>.delayed(const Duration(milliseconds: 180));
-      }()).timeout(_realDelayOperationTimeout);
+      final httpPorts = await _reserveTestPorts(servers.length);
+      final records = servers.map(_applyProfileOverride).toList();
+      final config = core == WindowsProxyCore.singBox
+          ? _singBoxConfigBuilder.buildSpeedtest(
+              servers: records,
+              settings: _settings,
+
+              httpPorts: httpPorts,
+            )
+          : _configBuilder.buildSpeedtest(
+              servers: records,
+              settings: _settings,
+
+              httpPorts: httpPorts,
+            );
+      final parent = await Directory(
+        '${_dataDirectory.path}/probes',
+      ).create(recursive: true);
+      directory = await parent.createTemp('latency-');
+      final file = File('${directory.path}/config.json');
+      await file.writeAsString(config, flush: true);
       if (generation != _pingGeneration) return;
+      startedConfig = file.path;
+      if (core == WindowsProxyCore.singBox) {
+        await _host.startSpeedtestSingBox(file.path);
+      } else {
+        await _host.startSpeedtestXray(file.path);
+      }
       await _runLatencyWorkers(
         servers.length,
         generation,
         (index) async {
-          final delay = await _measureRealDelay(httpPorts[index]);
-          if (!acceptResults || generation != _pingGeneration) return;
-          servers[index]
-            ..pingMs = delay > 0 ? delay : null
-            ..pingStatus = windowsDelayStatus(delay);
-          _emitPing(servers[index]);
+          if (!_canPublishPing(servers[index], manual)) return;
+          try {
+            await _awaitProxyPort(
+              httpPorts[index],
+            ).timeout(const Duration(seconds: 4));
+            if (expired.contains(index) || generation != _pingGeneration) {
+              return;
+            }
+            final delay = await _measureRealDelay(
+              httpPorts[index],
+              cancelled: _pingCancellation.future,
+            );
+            if (!expired.contains(index)) {
+              publish(
+                index,
+                delay > 0 ? delay : null,
+                windowsDelayStatus(delay),
+              );
+            }
+          } on TimeoutException {
+            if (!expired.contains(index)) publish(index, null, 'timeout');
+          } on Object {
+            if (!expired.contains(index)) publish(index, null, 'failed');
+          }
         },
+        maxWorkers: recoveryWorkerBudget,
         onTimeout: (index) {
-          if (!acceptResults || generation != _pingGeneration) return;
-          servers[index]
-            ..pingMs = null
-            ..pingStatus = 'timeout';
-          _emitPing(servers[index]);
+          expired.add(index);
+          publish(index, null, 'timeout');
         },
       );
-    } on TimeoutException {
-      acceptResults = false;
-      if (generation == _pingGeneration) {
-        for (final server in servers.where(
-          (item) => item.pingStatus == 'testing',
-        )) {
-          server
-            ..pingMs = null
-            ..pingStatus = 'timeout';
-          _emitPing(server);
-        }
-      }
     } on Object catch (error) {
-      acceptResults = false;
-      _log('warning', 'Real-delay batch failed: ${_safeError(error)}');
-      if (generation == _pingGeneration) {
-        for (final server in servers) {
-          server
-            ..pingMs = null
-            ..pingStatus = 'failed';
-          _emitPing(server);
+      if (generation != _pingGeneration) return;
+      final invalidConfig =
+          error is FormatException ||
+          error is PlatformException &&
+              error.code == 'xray_speedtest_start' &&
+              (error.message ?? '').toLowerCase().contains(
+                'exited during startup',
+              );
+      splitBatch = invalidConfig && servers.length > 1;
+      _log('warning', 'Real-delay core startup failed: ${_safeError(error)}');
+      if (!splitBatch) {
+        for (var index = 0; index < servers.length; index++) {
+          publish(index, null, 'failed');
         }
       }
     } finally {
-      try {
-        await _host.stopSpeedtestXray().timeout(const Duration(seconds: 1));
-      } on Object {
-        // Dedicated native job owns only niraN speed-test Xray.
+      if (startedConfig != null) {
+        try {
+          await _host
+              .stopSpeedtestXray(configPath: startedConfig)
+              .timeout(const Duration(seconds: 2));
+        } on Object {
+          _log('warning', 'Latency core cleanup did not finish');
+        }
       }
-      if (await _speedtestConfigFile.exists()) {
-        await _speedtestConfigFile.delete();
+      try {
+        await directory?.delete(recursive: true);
+      } on Object {
+        _log('warning', 'Latency config cleanup did not finish');
+      }
+    }
+    if (splitBatch && generation == _pingGeneration) {
+      final middle = servers.length ~/ 2;
+      final first = servers.sublist(0, middle);
+      final second = servers.sublist(middle);
+      Future<void> retry(List<WindowsServerRecord> part, int budget) =>
+          _runRealDelayCoreBatch(
+            part,
+            generation,
+            core,
+            manual: manual,
+            recoveryWorkerBudget: budget,
+          );
+      final budget =
+          recoveryWorkerBudget ??
+          _integerSetting('realPingConcurrency', 16).clamp(1, 32);
+      // Split the existing worker budget, and keep deeper recovery serial.
+      if (recoveryWorkerBudget == null && budget > 1) {
+        final half = budget ~/ 2;
+        await Future.wait([retry(first, half), retry(second, budget - half)]);
+      } else {
+        await retry(first, budget);
+        await retry(second, budget);
       }
     }
   }
@@ -1802,7 +1887,8 @@ final class WindowsPlatformBackend
     if (server.customProfile?.kind == 'aether') {
       await _pingAetherWhenReady(server);
     } else {
-      await _runExclusivePing(() => _pingConnectedServerOnce(server));
+      await _pingConnectedServerOnce(server);
+      await _persistPingResults();
     }
   }
 
@@ -1835,8 +1921,10 @@ final class WindowsPlatformBackend
   }
 
   Future<void> _pingConnectedServerOnce(WindowsServerRecord server) async {
-    if (_servers.any((item) => item.pingStatus == 'testing')) return;
-    final generation = _nextPingGeneration();
+    if (server.pingStatus == 'testing' || _manualPings.containsKey(server.id)) {
+      return;
+    }
+    final generation = _pingGeneration;
     server
       ..pingMs = null
       ..pingStatus = 'testing';
@@ -1852,7 +1940,11 @@ final class WindowsPlatformBackend
               cancelled: cancelled,
             )
           : await probe();
-      if (generation != _pingGeneration) return;
+      if (generation != _pingGeneration ||
+          _manualPings.containsKey(server.id) ||
+          _activePingOperation != null) {
+        return;
+      }
       server
         ..pingMs = delay > 0 ? delay : null
         ..pingStatus = windowsDelayStatus(delay);
@@ -1866,6 +1958,14 @@ final class WindowsPlatformBackend
     }
   }
 
+  Future<void> _persistPingResults() async {
+    try {
+      await _persistSubscriptionCache();
+    } on Object {
+      _log('warning', 'Latency results could not be saved');
+    }
+  }
+
   Future<void> _runExclusivePing(Future<void> Function() operation) {
     final active = _activePingOperation;
     if (active != null) {
@@ -1874,13 +1974,10 @@ final class WindowsPlatformBackend
     }
     late final Future<void> request;
     request = Future<void>.sync(operation).whenComplete(() async {
-      try {
-        await _persistSubscriptionCache();
-      } on Object {
-        _log('warning', 'Latency results could not be saved');
-      }
+      await _persistPingResults();
       if (identical(_activePingOperation, request)) {
         _activePingOperation = null;
+        _manualResultsDuringBatch.clear();
       }
     });
     _activePingOperation = request;
@@ -1888,7 +1985,38 @@ final class WindowsPlatformBackend
   }
 
   @override
-  Future<Map<dynamic, dynamic>> updateSettings(
+  Future<Map<dynamic, dynamic>> updateSettings(Map<String, Object?> values) {
+    final editsNetwork = values.keys.any(_restartSettingKeys.contains);
+    if (!editsNetwork ||
+        (_pendingSettings == null &&
+            !_transitioning &&
+            _connection['state'] != 'connected')) {
+      final snapshot = Map<String, Object?>.of(values);
+      return _withServerMutation(() => _updateSettings(snapshot));
+    }
+
+    final earlierCore = _pendingSettingsValues['coreByProtocol'];
+    final incomingCore = values['coreByProtocol'];
+    _pendingSettingsValues.addAll(values);
+    if (earlierCore is Map && incomingCore is Map) {
+      _pendingSettingsValues['coreByProtocol'] = {
+        ...earlierCore,
+        ...incomingCore,
+      };
+    }
+    final batch = _pendingSettings ??= Completer<Map<dynamic, dynamic>>();
+    _settingsDebounce?.cancel();
+    _settingsDebounce = Timer(const Duration(milliseconds: 450), () {
+      final changes = Map<String, Object?>.of(_pendingSettingsValues);
+      _pendingSettingsValues.clear();
+      _pendingSettings = null;
+      _settingsDebounce = null;
+      batch.complete(_withServerMutation(() => _updateSettings(changes)));
+    });
+    return batch.future;
+  }
+
+  Future<Map<dynamic, dynamic>> _updateSettings(
     Map<String, Object?> values,
   ) async {
     final previous = Map<String, Object?>.from(_settings);
@@ -1966,6 +2094,8 @@ final class WindowsPlatformBackend
       'soundEffects',
       'performanceModePrompted',
       'showRecentLogsOnHome',
+      'subscriptionServersCollapsed',
+      'aetherServersCollapsed',
       'systemProxyEnabled',
       'tunEnabled',
       'enableUdp',
@@ -2205,7 +2335,11 @@ final class WindowsPlatformBackend
         'TUN gateway address is invalid',
       );
     }
-    final changedNetworkSetting = values.keys.any(_restartSettingKeys.contains);
+    final changedNetworkSetting = _restartSettingKeys.any(
+      (key) => key == 'coreByProtocol'
+          ? !mapEquals(previous[key] as Map?, updated[key] as Map?)
+          : previous[key] != updated[key],
+    );
     if (!const {'left', 'right'}.contains(updated['homeUsageSide'])) {
       throw _platformError('invalid_settings', 'Home usage side is invalid');
     }
@@ -2231,7 +2365,8 @@ final class WindowsPlatformBackend
       'notification',
       'classic',
     });
-    final enablingTun = values['tunEnabled'] == true && !_tunEnabled;
+    if (mapEquals(previous, updated)) return previous;
+    final enablingTun = updated['tunEnabled'] == true && !_tunEnabled;
     if (changedNetworkSetting && _connection['state'] == 'connected') {
       final server = _activeServer;
       // Reject before persistence/events or stopping a healthy Core.
@@ -2248,20 +2383,35 @@ final class WindowsPlatformBackend
       );
     }
     _settings = updated;
-    await _persistState();
+    try {
+      await _persistState();
+    } on Object {
+      _settings = {
+        ...previous,
+        'systemProxyState': _settings['systemProxyState'],
+      };
+      rethrow;
+    }
     _emit('settings', _settings);
-    _logSettingChanges(previous, updated, values.keys);
+    _logSettingChanges(previous, updated, values.keys, changedNetworkSetting);
     _scheduleSubscriptionUpdates();
     if (changedNetworkSetting && _connection['state'] == 'connected') {
+      final epoch = _connectionEpoch;
       try {
-        await restartService();
+        await _restartService();
       } on Object {
-        _settings = previous;
+        _settings = {
+          ...previous,
+          'systemProxyState': _settings['systemProxyState'],
+        };
         await _persistState();
         _emit('settings', _settings);
         // Preserve the previous working connection when a restart failed
         // after Core had already been stopped.
-        if (_connection['state'] != 'connected' && _activeServer != null) {
+        if (_connectionEpoch <= epoch + 1 &&
+            _disconnectRequest == null &&
+            _connection['state'] != 'connected' &&
+            _activeServer != null) {
           try {
             await _startConnection(_activeServer!);
           } on Object catch (recoveryError) {
@@ -2695,10 +2845,7 @@ final class WindowsPlatformBackend
   Future<void> _awaitProxyPort(int port) =>
       _proxyReadinessProbe?.call(port) ?? _waitForPort(port);
 
-  Future<void> _stopCorePipeline({
-    bool preserveSystemProxyPreference = false,
-    bool sampleTraffic = true,
-  }) async {
+  Future<void> _stopCorePipeline({bool sampleTraffic = true}) async {
     try {
       await _trafficMonitor.stop(finalSample: sampleTraffic);
     } on Object {
@@ -2719,7 +2866,6 @@ final class WindowsPlatformBackend
       failure = error;
     }
     _customTrafficInputs = null;
-    final systemProxyWasEnabled = _systemProxyEnabled;
     final shouldStopTunFrontend = _expectTunFrontend || _tunFrontendMayExist;
     _monitor?.cancel();
     _publicIpClient?.close(force: true);
@@ -2763,9 +2909,7 @@ final class WindowsPlatformBackend
     }
     await _collectCoreLogs();
     await _syncSystemProxyState();
-    if (preserveSystemProxyPreference) {
-      _settings['systemProxyEnabled'] = systemProxyWasEnabled;
-    }
+
     if (await _xrayConfigFile.exists()) {
       await _xrayConfigFile.delete();
     }
@@ -3312,7 +3456,13 @@ final class WindowsPlatformBackend
     throw _platformError('tun_startup', 'TUN interface did not become ready');
   }
 
-  bool get _systemProxyEnabled => _settings['systemProxyEnabled'] != false;
+  bool get _systemProxyEnabled => _settings['systemProxyEnabled'] == true;
+
+  Future<void> _applySavedSystemProxy() async {
+    if (_systemProxyEnabled) await _host.enableSystemProxy(_localHttpPort);
+    await _syncSystemProxyState();
+  }
+
   bool get _tunEnabled => _settings['tunEnabled'] == true;
   int get _localSocksPort => _integerSetting(
     'localSocksPort',
@@ -3342,6 +3492,7 @@ final class WindowsPlatformBackend
     Map<String, Object?> previous,
     Map<String, Object?> updated,
     Iterable<String> requested,
+    bool changedNetworkSetting,
   ) {
     final changed = requested
         .where((key) => previous[key] != updated[key])
@@ -3361,8 +3512,7 @@ final class WindowsPlatformBackend
     if (changed.isNotEmpty) {
       _log('info', 'Settings changed: ${changed.join(', ')}');
     }
-    if (requested.any(_restartSettingKeys.contains) &&
-        _connection['state'] == 'connected') {
+    if (changedNetworkSetting && _connection['state'] == 'connected') {
       _log('info', 'Core configuration refresh queued');
     }
   }
@@ -3376,7 +3526,8 @@ final class WindowsPlatformBackend
           case 'clearProxy':
             await clearSystemProxy();
           case 'toggleTun':
-            await updateSettings({'tunEnabled': !_tunEnabled});
+            final desired = _pendingSettingsValues['tunEnabled'] as bool?;
+            await updateSettings({'tunEnabled': !(desired ?? _tunEnabled)});
         }
       } on Object catch (error) {
         _log('error', 'Tray action failed: ${_safeError(error)}');
@@ -3390,15 +3541,11 @@ final class WindowsPlatformBackend
       final safe = const {'niran', 'clear', 'other'}.contains(actual)
           ? actual
           : 'other';
-      final changed =
-          _settings['systemProxyState'] != safe ||
-          _settings['systemProxyEnabled'] != (safe == 'niran');
+      final changed = _settings['systemProxyState'] != safe;
       _settings['systemProxyState'] = safe;
-      _settings['systemProxyEnabled'] = safe == 'niran';
       if (changed && emit) _emit('settings', _settings);
     } on Object catch (error) {
       _settings['systemProxyState'] = 'other';
-      _settings['systemProxyEnabled'] = false;
       _log(
         'warning',
         'Could not read Windows proxy state: ${_safeError(error)}',
@@ -3558,7 +3705,7 @@ final class WindowsPlatformBackend
 
   static Map<String, Object?> _defaultSettings() => {
     'connectionMode': 'proxy',
-    'systemProxyEnabled': true,
+    'systemProxyEnabled': false,
     'systemProxyState': 'other',
     'tunEnabled': false,
     'routingMode': 'bypassIran',
@@ -3623,6 +3770,8 @@ final class WindowsPlatformBackend
     'performanceMode': false,
     'performanceModePrompted': false,
     'showRecentLogsOnHome': true,
+    'subscriptionServersCollapsed': false,
+    'aetherServersCollapsed': false,
     'homeUsageSide': 'right',
     'homeControlOrder': 'systemProxy,clearProxy,tun',
     'startWithWindows': false,
@@ -3648,6 +3797,7 @@ final class WindowsPlatformBackend
   static const _restartSettingKeys = {
     'localBypassMode',
     'coreByProtocol',
+    'systemProxyEnabled',
     'bypassIran',
     'customRulesEnabled',
     'tunEnabled',

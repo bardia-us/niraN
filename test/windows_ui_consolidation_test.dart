@@ -12,12 +12,13 @@ import 'package:niran/main.dart';
 import 'home_refinement_test.dart' show HomeController;
 
 class _Controller extends HomeController {
-  _Controller({bool connected = true})
+  _Controller({bool connected = true, this.tunEnabled = false})
     : super(
         connection: ConnectionInfo(
           state: connected ? 'connected' : 'disconnected',
         ),
       );
+  final bool tunEnabled;
   int selections = 0;
   int sets = 0;
   @override
@@ -31,23 +32,27 @@ class _Controller extends HomeController {
   }
 
   @override
-  Future<AppSnapshot> build() async => (await super.build()).copyWith(
-    servers: List.generate(
-      30,
-      (i) => ServerInfo(
-        id: 'server-$i',
-        name: 'Server $i',
-        country: 'DE',
-        port: 443,
-        protocol: 'VLESS',
-        transport: 'WS',
-        security: 'TLS',
-        selected: i == 0,
-        ping: 50,
-        status: 'success',
+  Future<AppSnapshot> build() async {
+    final snapshot = await super.build();
+    return snapshot.copyWith(
+      settings: snapshot.settings.withUpdates({'tunEnabled': tunEnabled}),
+      servers: List.generate(
+        30,
+        (i) => ServerInfo(
+          id: 'server-$i',
+          name: 'Server $i',
+          country: 'DE',
+          port: 443,
+          protocol: 'VLESS',
+          transport: 'WS',
+          security: 'TLS',
+          selected: i == 0,
+          ping: 50,
+          status: 'success',
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 Future<void> _mount(WidgetTester tester, _Controller controller) async {
@@ -130,6 +135,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.operationCalls, 1);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Clear System Proxy still shows its check while TUN is on', (
+    tester,
+  ) async {
+    await _mount(tester, _Controller(tunEnabled: true));
+    final clearAction = find.ancestor(
+      of: find.text('Clear System Proxy'),
+      matching: find.byType(ClaySurface),
+    );
+    expect(
+      find.descendant(
+        of: clearAction,
+        matching: find.byIcon(Icons.check_circle_rounded),
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('scrolled rows cannot be selected through the Servers header', (

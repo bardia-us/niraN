@@ -2,12 +2,12 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$version = 'v26.7.28'
-$expectedSha256 = 'c7172078fca4711bcd92a4774dcd1822544579c58816197575c47533317fd8d1'
+$version = 'v26.11.9'
+$expectedSha256 = '1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d'
 $downloadUrl = "https://github.com/XTLS/Xray-core/releases/download/$version/Xray-windows-64.zip"
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $destination = Join-Path $repositoryRoot 'windows\xray\bin'
-$xrayPath = Join-Path $destination 'xray-v26.7.28.exe'
+$xrayPath = Join-Path $destination 'xray-v26.11.9.exe'
 
 if (Test-Path -LiteralPath $xrayPath) {
   exit 0

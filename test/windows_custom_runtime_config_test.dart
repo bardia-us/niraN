@@ -144,8 +144,8 @@ void main() {
         for (final entry in sources.entries) {
           final executable = File(
             entry.key == 'xray'
-                ? 'windows/xray/bin/xray-v26.7.28.exe'
-                : 'windows/sing-box/bin/sing-box-v1.14.0.exe',
+                ? 'windows/xray/bin/xray-v26.11.9.exe'
+                : 'windows/sing-box/bin/sing-box-v1.14.6.exe',
           );
           expect(
             await executable.exists(),

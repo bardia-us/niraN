@@ -60,16 +60,17 @@ class _NiranRegistrationBootstrapState
 
   Future<void> _prepareGraphics() async {
     if (widget.prepareGraphics == null) return;
-    await WidgetsBinding.instance.endOfFrame;
-    final raster = widget.firstFrameRasterized;
-    if (raster != null) {
-      final completed = await raster
-          .then((_) => true)
-          .timeout(const Duration(seconds: 3), onTimeout: () => false);
-      // A missing engine acknowledgement must neither trap access nor start
-      // optional GPU work before the loading frame. Keep the fallback session.
-      if (!completed) return;
-    }
+    final framePresented = WidgetsBinding.instance.endOfFrame.then((_) async {
+      await widget.firstFrameRasterized;
+      return true;
+    });
+    final completed = await framePresented.timeout(
+      const Duration(seconds: 3),
+      onTimeout: () => false,
+    );
+    // A minimized window may receive neither a frame nor a raster report.
+    // Continue with the fallback surface if the loading frame did not paint.
+    if (!completed) return;
     if (!mounted) return;
     StartupTrace.mark(StartupPhase.graphicsStarted);
     await widget.prepareGraphics?.call().timeout(

@@ -582,19 +582,23 @@ extension _WindowsMulticoreBackend on WindowsPlatformBackend {
       check();
       await _deleteRuntimeConfig(_tunConfigFile);
     }
-    if (_systemProxyEnabled) await _host.enableSystemProxy(_localHttpPort);
+    await _applySavedSystemProxy();
   }
 
   Future<void> _runCustomLatency(
     WindowsServerRecord server,
-    int generation,
-  ) async {
+    int generation, {
+    required bool manual,
+  }) async {
+    if (!_canPublishPing(server, manual)) return;
     server
       ..pingMs = null
       ..pingStatus = 'testing';
     _emitPing(server);
     final value = await _measureCustomLatency(server, generation);
-    if (generation != _pingGeneration) return;
+    if (generation != _pingGeneration || !_canPublishPing(server, manual)) {
+      return;
+    }
     server
       ..pingMs = value > 0 ? value : null
       ..pingStatus = windowsDelayStatus(value);
@@ -608,7 +612,7 @@ extension _WindowsMulticoreBackend on WindowsPlatformBackend {
     if (generation != _pingGeneration) return -1;
     Directory? directory;
     WindowsAetherSession? session;
-    var testCoreMayExist = false;
+    String? testConfigPath;
     try {
       // Measure the path the user is already connected to. Starting another
       // WARP/Psiphon session here changes the path and may contend for identity.
@@ -628,7 +632,7 @@ extension _WindowsMulticoreBackend on WindowsPlatformBackend {
       late String config;
       if (profile.kind == 'aether') {
         session = _newAetherSession(probe: true);
-        _customProbeSession = session;
+        _customProbeSessions.add(session);
         await session.start(
           profileId: server.id,
           options: WindowsAetherOptions.parse(profile.payload),
@@ -664,7 +668,7 @@ extension _WindowsMulticoreBackend on WindowsPlatformBackend {
       final file = File('${directory.path}/config.json');
       await file.writeAsString(config, flush: true);
       if (generation != _pingGeneration) return -1;
-      testCoreMayExist = true;
+      testConfigPath = file.path;
       if (profile.engine == 'sing-box') {
         await _host.startSpeedtestSingBox(file.path);
       } else {
@@ -682,10 +686,10 @@ extension _WindowsMulticoreBackend on WindowsPlatformBackend {
       } on Object {
         _log('warning', 'Custom latency tunnel cleanup failed');
       }
-      if (identical(_customProbeSession, session)) _customProbeSession = null;
-      if (testCoreMayExist) {
+      _customProbeSessions.remove(session);
+      if (testConfigPath != null) {
         try {
-          await _host.stopSpeedtestXray();
+          await _host.stopSpeedtestXray(configPath: testConfigPath);
         } on Object {
           _log('warning', 'Custom latency core cleanup failed');
         }

@@ -25,6 +25,30 @@ void main() {
     security: ['shadowsocks', 'socks'].contains(protocol) ? 'none' : 'tls',
     parameters: {'method': 'aes-128-gcm', ...parameters},
   );
+  test('sing-box connection and probe share the IP family strategy', () {
+    final server = fixture('vless');
+    for (final ipv6 in [false, true]) {
+      final settings = {'enableIpv6': ipv6, 'preferIpv6': true};
+      final connected = jsonDecode(
+        builder.build(server: server, settings: settings),
+      );
+      final probe = jsonDecode(
+        builder.buildSpeedtest(
+          servers: [server],
+          settings: settings,
+          socksPorts: [20808],
+          httpPorts: [20809],
+        ),
+      );
+      final expected = ipv6 ? 'prefer_ipv6' : 'ipv4_only';
+      expect(
+        connected['route']['default_domain_resolver']['strategy'],
+        expected,
+      );
+      expect(probe['route']['default_domain_resolver']['strategy'], expected);
+    }
+  });
+
   test('Xray default and sing-box mapping are independent of TUN', () {
     expect(
       WindowsCoreSelection.forProtocol({'tunEnabled': true}, 'vless'),
@@ -127,6 +151,50 @@ void main() {
       expect(outbound['uuid'], '00000000-0000-4000-8000-000000000001');
     },
   );
+  test('maps Hysteria2 Salamander FinalMask without changing its password', () {
+    final finalMask = jsonEncode({
+      'udp': [
+        {
+          'type': 'salamander',
+          'settings': {'password': 'fixture obfuscation'},
+        },
+      ],
+    });
+    final mixed = fixture(
+      'hysteria2',
+      parameters: {
+        'fm': finalMask,
+        'obfs': 'salamander',
+        'obfs-password': 'fixture obfuscation',
+      },
+    );
+    final maskOnly = fixture('hysteria2', parameters: {'fm': finalMask});
+    for (final server in [mixed, maskOnly]) {
+      expect(WindowsCoreSelection.singBoxUnsupportedReason(server, {}), isNull);
+      expect(builder.outbound(server, {})['obfs'], {
+        'type': 'salamander',
+        'password': 'fixture obfuscation',
+      });
+    }
+    for (final parameters in [
+      {
+        'fm': finalMask,
+        'obfs': 'salamander',
+        'obfs-password': 'different password',
+      },
+      {'fm': '{"udp":[{"type":"header-dns","settings":{}}]}'},
+      {'fm': '{"udp":[],"tcp":[{"type":"fragment"}]}'},
+    ]) {
+      expect(
+        WindowsCoreSelection.singBoxUnsupportedReason(
+          fixture('hysteria2', parameters: parameters),
+          {},
+        ),
+        'fm',
+      );
+    }
+  });
+
   test('does not silently discard transports and early-data options', () {
     for (final profile in [
       fixture('shadowsocks', transport: 'ws'),
@@ -151,13 +219,22 @@ void main() {
       );
       addTearDown(() => directory.delete(recursive: true));
       final executable = File(
-        'windows/sing-box/bin/sing-box-v1.14.0.exe',
+        'windows/sing-box/bin/sing-box-v1.14.6.exe',
       ).absolute;
       expect(await executable.exists(), isTrue);
       final examples = [
         for (final protocol in WindowsCoreSelection.protocols)
           fixture(protocol),
         fixture('vless', transport: 'ws'),
+        fixture(
+          'hysteria2',
+          parameters: {
+            'obfs': 'salamander',
+            'obfs-password': 'check-only',
+            'fm':
+                '{"udp":[{"type":"salamander","settings":{"password":"check-only"}}]}',
+          },
+        ),
         fixture('trojan', transport: 'grpc'),
         fixture('vmess', transport: 'httpupgrade'),
       ];

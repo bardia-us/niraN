@@ -216,12 +216,7 @@ void main() {
     'available Windows Xray accepts generated pin/name JSON offline',
     () async {
       if (!Platform.isWindows) return;
-      final installed = File(
-        '${Platform.environment['LOCALAPPDATA']}/Programs/niraN/xray/xray.exe',
-      );
-      final executable = installed.existsSync()
-          ? installed
-          : File('windows/xray/bin/xray-v26.7.28.exe').absolute;
+      final executable = File('windows/xray/bin/xray-v26.11.9.exe').absolute;
       expect(executable.existsSync(), isTrue);
       final directory = await Directory.systemTemp.createTemp(
         'niran-tls-schema-',

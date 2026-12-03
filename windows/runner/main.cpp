@@ -121,23 +121,23 @@ void ApplySavedWindowBounds(HWND window) {
       static_cast<int64_t>(desired.right) - desired.left, 1, INT_MAX));
   DWORD raw_height = static_cast<DWORD>(std::clamp<int64_t>(
       static_cast<int64_t>(desired.bottom) - desired.top, 1, INT_MAX));
-  DWORD raw_state = 0;
+
   HKEY key = nullptr;
   if (RegOpenKeyExW(HKEY_CURRENT_USER, kWindowStateKey, 0, KEY_READ, &key) ==
       ERROR_SUCCESS) {
-    DWORD x = 0, y = 0, width = 0, height = 0, state = 0;
+    DWORD x = 0, y = 0, width = 0, height = 0;
     const bool complete = ReadWindowValue(key, L"X", &x) &&
                           ReadWindowValue(key, L"Y", &y) &&
                           ReadWindowValue(key, L"Width", &width) &&
                           ReadWindowValue(key, L"Height", &height);
-    ReadWindowValue(key, L"State", &state);
+
     RegCloseKey(key);
     if (complete) {
       desired.left = static_cast<int32_t>(x);
       desired.top = static_cast<int32_t>(y);
       raw_width = width;
       raw_height = height;
-      raw_state = state;
+
       desired.right = niran::SafeWindowEdge(desired.left, width);
       desired.bottom = niran::SafeWindowEdge(desired.top, height);
     }
@@ -151,7 +151,7 @@ void ApplySavedWindowBounds(HWND window) {
       info.rcWork.left, info.rcWork.top, limits);
   SetWindowPos(window, nullptr, bounds.x, bounds.y, bounds.width, bounds.height,
                SWP_NOACTIVATE | SWP_NOZORDER);
-  if (raw_state == 1) ShowWindow(window, SW_MAXIMIZE);
+
 }
 }  // namespace
 
